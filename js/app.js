@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206a";
+const VERSAO = "20261206b";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -214,16 +214,130 @@ function autoAltura(t) {
   t.style.height = t.scrollHeight + 2 + "px";
 }
 
-// acertos de uma prova com o gabarito atual (o banco faz a mesma conta na correção)
+// acertos e nota de uma prova com o gabarito atual (o banco faz a mesma conta na correção)
 function contar(respostas) {
   let acertos = 0,
-    total = 0;
+    total = 0,
+    nota = 0,
+    notaMax = 0;
   for (const q of perguntas) {
     if (q.tipo !== "multipla" || !gabarito.has(q.id)) continue;
     total++;
-    if (respostas[q.id] === gabarito.get(q.id)) acertos++;
+    notaMax += Number(q.pontos);
+    if (respostas[q.id] === gabarito.get(q.id)) {
+      acertos++;
+      nota += Number(q.pontos);
+    }
   }
-  return { acertos, total };
+  return { acertos, total, nota, notaMax };
+}
+
+// "1,5" / "10,0"
+function num(n) {
+  return Number(n || 0).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
+function pontosTxt(n) {
+  return `${num(n)} ${Number(n) === 1 ? "ponto" : "pontos"}`;
+}
+// soma dos pontos das questões que valem ponto (as que têm gabarito)
+function pontosDaProva() {
+  return perguntas.reduce((t, q) => t + (q.vale_ponto ? Number(q.pontos) : 0), 0);
+}
+
+// ---------------------------------------------------------------------
+//  Imagens das perguntas (pasta pública qz-imagens no Supabase)
+// ---------------------------------------------------------------------
+const PASTA = "qz-imagens";
+// tamanho padrão: o lado maior é reduzido e tudo vira WEBP leve
+const TAMANHO = { enunciado: [1280, 960], opcao: [640, 640] };
+
+function urlImg(caminho) {
+  return caminho ? `${CFG.supabaseUrl}/storage/v1/object/public/${PASTA}/${caminho}` : null;
+}
+
+function imagem(caminho, classe, alt = "") {
+  const i = el("img", classe);
+  i.src = urlImg(caminho);
+  i.alt = alt;
+  i.loading = "lazy";
+  i.decoding = "async";
+  i.onerror = () => i.classList.add("quebrada");
+  return i;
+}
+
+async function abrirImagem(arquivo) {
+  try {
+    return await createImageBitmap(arquivo);
+  } catch {
+    return await new Promise((ok, erro) => {
+      const i = new Image();
+      const url = URL.createObjectURL(arquivo);
+      i.onload = () => (URL.revokeObjectURL(url), ok(i));
+      i.onerror = () => (URL.revokeObjectURL(url), erro(new Error("Não deu para abrir essa imagem.")));
+      i.src = url;
+    });
+  }
+}
+
+// Reduz (sem aumentar), mantém a proporção, tira metadados e converte para WEBP.
+// Se ficar pesada, baixa a qualidade até caber em ~350 KB.
+async function prepararImagem(arquivo, [maxW, maxH]) {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(arquivo.type)) throw new Error("Use PNG, JPG, WEBP ou GIF.");
+  if (arquivo.size > 20 * 1024 * 1024) throw new Error("Imagem grande demais (máximo 20 MB).");
+  const fonte = await abrirImagem(arquivo);
+  const w0 = fonte.width,
+    h0 = fonte.height;
+  const k = Math.min(1, maxW / w0, maxH / h0);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w0 * k));
+  c.height = Math.max(1, Math.round(h0 * k));
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(fonte, 0, 0, c.width, c.height);
+  if (fonte.close) fonte.close();
+  const gerar = (tipo, q) => new Promise((ok) => c.toBlob(ok, tipo, q));
+  let tipo = "image/webp";
+  let blob = await gerar(tipo, 0.82);
+  if (!blob || blob.type !== "image/webp") {
+    // navegador sem WEBP (Safari antigo): JPG com fundo escuro no lugar da transparência
+    tipo = "image/jpeg";
+    const f = document.createElement("canvas");
+    f.width = c.width;
+    f.height = c.height;
+    const fx = f.getContext("2d");
+    fx.fillStyle = "#14141f";
+    fx.fillRect(0, 0, f.width, f.height);
+    fx.drawImage(c, 0, 0);
+    c.getContext("2d").drawImage(f, 0, 0);
+    blob = await gerar(tipo, 0.82);
+  }
+  for (const q of [0.7, 0.58, 0.45]) {
+    if (!blob || blob.size <= 350_000) break;
+    blob = await gerar(tipo, q);
+  }
+  if (!blob) throw new Error("Não deu para processar a imagem.");
+  if (blob.size > 1_000_000) throw new Error("A imagem ficou pesada demais mesmo reduzida.");
+  return blob;
+}
+
+// envia e devolve o caminho na pasta (perguntas/<uuid>.webp)
+async function enviarImagem(arquivo, tamanho) {
+  const blob = await prepararImagem(arquivo, tamanho);
+  const ext = blob.type === "image/webp" ? "webp" : "jpg";
+  const id = crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
+  const caminho = `perguntas/${id}.${ext}`;
+  const { error } = await sb.storage.from(PASTA).upload(caminho, blob, { contentType: blob.type, cacheControl: "31536000", upsert: false });
+  if (error) throw new Error(/row-level|policy|Unauthorized/i.test(error.message) ? "Só o admin pode enviar imagens." : error.message);
+  return caminho;
+}
+
+// apaga imagens que não são mais usadas (sem travar nada se falhar)
+function apagarImagens(caminhos) {
+  const lista = [...new Set(caminhos.filter(Boolean))];
+  if (lista.length) sb.storage.from(PASTA).remove(lista).catch(() => {});
+}
+function imagensDe(q) {
+  return [q.imagem, ...(q.opcoes_img || [])].filter(Boolean);
 }
 
 // ---------------------------------------------------------------------
@@ -302,7 +416,7 @@ async function carregarTudo() {
   const [c, q, m] = await Promise.all([
     sb.from("qz_config").select("titulo,descricao,cargo,aberto").eq("id", 1).maybeSingle(),
     session
-      ? sb.from("qz_perguntas").select("id,ordem,tipo,enunciado,ajuda,opcoes,obrigatoria").order("ordem").order("criada_em")
+      ? sb.from("qz_perguntas").select("id,ordem,tipo,enunciado,ajuda,opcoes,opcoes_img,imagem,pontos,vale_ponto,obrigatoria").order("ordem").order("criada_em")
       : nada,
     session ? sb.from("qz_tentativas").select("*").eq("user_id", meuId()).maybeSingle() : nada,
   ]);
@@ -449,16 +563,23 @@ function abrirEditor(q) {
   const id = q ? q.id : "nova";
   if (editando === id) return;
   const seguir = () => {
+    descartarEnviadas();
     editando = id;
     edSujo = false;
+    const multipla = q && q.tipo === "multipla";
     rascEd = {
       id: q ? q.id : null,
       tipo: q ? q.tipo : "multipla",
       enunciado: q ? q.enunciado : "",
       ajuda: q ? q.ajuda || "" : "",
-      opcoes: q && q.tipo === "multipla" ? [...q.opcoes] : ["", ""],
+      opcoes: multipla ? [...q.opcoes] : ["", ""],
+      opcoes_img: multipla ? q.opcoes.map((_, i) => (q.opcoes_img || [])[i] || null) : [null, null],
+      imagem: q ? q.imagem || null : null,
+      pontos: q ? Number(q.pontos) : 1,
       certa: q && gabarito.has(q.id) ? gabarito.get(q.id) : null,
       obrigatoria: q ? q.obrigatoria : true,
+      enviadas: [], // imagens enviadas nesta edição (somem se cancelar)
+      originais: q ? imagensDe(q) : [],
     };
     render(true);
     const t = document.querySelector(".ed.editando .ed-enunciado");
@@ -475,7 +596,20 @@ function abrirEditor(q) {
   } else seguir();
 }
 
+// imagens que existem na pasta mas não estão em nenhuma pergunta (fora a que está sendo trocada)
+function apagarSeSobrando(caminhos, menos) {
+  const usadas = new Set(perguntas.filter((q) => q.id !== menos).flatMap(imagensDe));
+  apagarImagens(caminhos.filter((c) => !usadas.has(c)));
+}
+
+// cancelou a edição: apaga o que foi enviado nela e não estava salvo
+function descartarEnviadas() {
+  if (!rascEd) return;
+  apagarSeSobrando(rascEd.enviadas.filter((c) => !rascEd.originais.includes(c)), null);
+}
+
 function fecharEditor() {
+  descartarEnviadas();
   editando = null;
   rascEd = null;
   edSujo = false;
@@ -490,16 +624,21 @@ async function salvarEditor() {
     return toast("Escreva a pergunta.", true);
   }
   let opcoes = [],
+    imgs = [],
     certa = null;
   if (e.tipo === "multipla") {
-    // alternativas vazias somem sozinhas (e a certa acompanha)
+    // alternativas vazias (sem texto e sem imagem) somem sozinhas (e a certa acompanha)
     e.opcoes.forEach((o, i) => {
-      if (!o.trim()) return;
+      const img = e.opcoes_img[i] || null;
+      if (!o.trim() && !img) return;
       if (i === e.certa) certa = opcoes.length;
       opcoes.push(o.trim());
+      imgs.push(img);
     });
     if (opcoes.length < 2) return toast("Coloque pelo menos 2 alternativas.", true);
   }
+  const pontos = Math.round(Number(e.pontos) * 10) / 10;
+  if (e.tipo === "multipla" && !(pontos >= 0.1 && pontos <= 99.9)) return toast("O peso vai de 0,1 a 99,9.", true);
   const r = await chamar(
     "qz_salvar_pergunta",
     {
@@ -510,11 +649,17 @@ async function salvarEditor() {
       p_opcoes: opcoes,
       p_certa: certa,
       p_obrigatoria: e.obrigatoria,
+      p_imagem: e.imagem,
+      p_opcoes_img: e.tipo === "multipla" ? imgs : [],
+      p_pontos: e.tipo === "multipla" ? pontos : 1,
     },
     "Pergunta salva.",
   );
   if (r) {
     som("salvar");
+    // o que saiu da pergunta (trocado ou removido) é apagado da pasta
+    const ficam = new Set([e.imagem, ...(e.tipo === "multipla" ? imgs : [])].filter(Boolean));
+    apagarSeSobrando([...e.originais, ...e.enviadas].filter((c) => !ficam.has(c)), e.id);
     editando = null;
     rascEd = null;
     edSujo = false;
@@ -533,6 +678,9 @@ async function duplicarPergunta(q) {
       p_opcoes: q.tipo === "multipla" ? q.opcoes : [],
       p_certa: gabarito.has(q.id) ? gabarito.get(q.id) : null,
       p_obrigatoria: q.obrigatoria,
+      p_imagem: q.imagem || null,
+      p_opcoes_img: q.tipo === "multipla" ? q.opcoes.map((_, i) => (q.opcoes_img || [])[i] || null) : [],
+      p_pontos: Number(q.pontos) || 1,
     },
     "Pergunta duplicada (foi para o fim).",
   );
@@ -549,6 +697,7 @@ async function apagarPergunta(q) {
   if (!(await pergunta("Apagar a pergunta?", `"${q.enunciado.slice(0, 80)}" some da prova.${extra}`, { ok: "Apagar", perigo: true, icone: "🗑️" })))
     return;
   if (await chamar("qz_apagar_pergunta", { p_id: q.id }, "Pergunta apagada.")) {
+    apagarSeSobrando(imagensDe(q), q.id);
     editando = null;
     rascEd = null;
     edSujo = false;
@@ -648,7 +797,11 @@ function cartaoTopo(comMeta) {
   if (config.descricao) c.append(el("p", "f-desc", config.descricao));
   const cargo = el("div", "f-cargo");
   cargo.append(el("span", "medalha", "🏅"), document.createTextNode("Quem passar ganha o cargo "), el("b", null, config.cargo));
-  c.append(cargo);
+  const chips = el("div", "f-chips");
+  chips.append(cargo);
+  const total = pontosDaProva();
+  if (total > 0) chips.append(el("span", "f-total", `📊 Vale ${pontosTxt(total)}`));
+  c.append(chips);
   if (comMeta) {
     const meta = el("div", "f-meta");
     const quem = el("span", "pessoa");
@@ -759,10 +912,36 @@ function atualizarProgresso() {
   if (txt) txt.textContent = `${feitas} de ${perguntas.length} respondidas`;
 }
 
+// monta uma alternativa: imagem (se tiver) + bolinha + texto
+function montarOpcao(q, idx, inp, extra) {
+  const lab = el("label", "opcao");
+  const img = (q.opcoes_img || [])[idx];
+  const txt = q.opcoes[idx];
+  if (img) lab.append(imagem(img, "op-img", txt || `Alternativa ${idx + 1}`));
+  const linha = el("span", "op-linha");
+  linha.append(inp, el("span", "op-txt", txt || (img ? `Alternativa ${String.fromCharCode(65 + idx)}` : "")));
+  if (extra) linha.append(extra);
+  lab.append(linha);
+  return lab;
+}
+
+function temImgNasOpcoes(q) {
+  return (q.opcoes_img || []).some(Boolean);
+}
+
+// cabeçalho do cartão: "Pergunta 1 de 5" + quanto vale
+function topoPergunta(q, texto) {
+  const t = el("div", "f-perg-topo");
+  t.append(el("p", "f-num", texto));
+  if (q.tipo === "multipla" && q.vale_ponto) t.append(el("span", "f-pontos", pontosTxt(q.pontos)));
+  else if (q.tipo === "discursiva") t.append(el("span", "f-pontos zero", "Não vale ponto"));
+  return t;
+}
+
 function cartaoPergunta(q, i, r) {
   const c = el("section", "f-cartao f-perg");
   c.dataset.id = q.id;
-  c.append(el("p", "f-num", `Pergunta ${i + 1} de ${perguntas.length}`));
+  c.append(topoPergunta(q, `Pergunta ${i + 1} de ${perguntas.length}`));
   const h = el("p", "f-enunciado", q.enunciado);
   if (q.obrigatoria) {
     h.append(" ", el("span", "asterisco", "*"));
@@ -771,6 +950,7 @@ function cartaoPergunta(q, i, r) {
   h.id = "enun-" + q.id;
   c.append(h);
   if (q.ajuda) c.append(el("p", "f-ajuda", q.ajuda));
+  if (q.imagem) c.append(imagem(q.imagem, "f-img", "Imagem da pergunta"));
 
   const marcar = (respondida) => {
     c.classList.toggle("respondida", respondida);
@@ -779,11 +959,10 @@ function cartaoPergunta(q, i, r) {
   };
 
   if (q.tipo === "multipla") {
-    const ops = el("div", "opcoes");
+    const ops = el("div", "opcoes" + (temImgNasOpcoes(q) ? " com-img" : ""));
     ops.setAttribute("role", "radiogroup");
     ops.setAttribute("aria-labelledby", h.id);
     q.opcoes.forEach((txt, idx) => {
-      const lab = el("label", "opcao");
       const inp = el("input");
       inp.type = "radio";
       inp.name = "q-" + q.id;
@@ -797,8 +976,7 @@ function cartaoPergunta(q, i, r) {
         marcar(true);
         if (limpar) limpar.hidden = false;
       };
-      lab.append(inp, el("span", null, txt));
-      ops.append(lab);
+      ops.append(montarOpcao(q, idx, inp));
     });
     c.append(ops);
     // no Forms, pergunta não obrigatória tem "Limpar seleção"
@@ -872,7 +1050,12 @@ function cartaoResultado() {
       } else if (t.status === "reprovado") som("desistiu");
     }, 300);
   }
-  const placar = t.total ? `Você acertou ${t.acertos} de ${t.total} nas objetivas.` : "";
+  const placar =
+    Number(t.nota_max) > 0
+      ? `Sua nota: ${num(t.nota)} de ${num(t.nota_max)} (acertou ${t.acertos} de ${t.total}).`
+      : t.total
+        ? `Você acertou ${t.acertos} de ${t.total} nas objetivas.`
+        : "";
 
   if (t.status === "pendente") {
     const c = estado(
@@ -901,7 +1084,7 @@ function cartaoResultado() {
   } else {
     c.append(el("p", null, ZOEIRA_REPROVOU[Math.abs(hash(meuId())) % ZOEIRA_REPROVOU.length]));
   }
-  if (placar) c.append(el("p", null, placar));
+  if (placar) c.append(el("p", "f-nota", placar));
   if (t.comentario) {
     const b = el("div", "bilhete-prof");
     b.append(el("b", null, "Recado do professor"), el("span", null, t.comentario));
@@ -924,26 +1107,29 @@ function revisao() {
   const resp = minha.respostas || {};
   perguntas.forEach((q, i) => {
     const c = el("section", "f-cartao f-perg");
-    c.append(el("p", "f-num", `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
+    c.append(topoPergunta(q, `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
+    if (q.imagem) c.append(imagem(q.imagem, "f-img", "Imagem da pergunta"));
     if (q.tipo === "multipla") {
       const certa = correcao && correcao.has(q.id) ? correcao.get(q.id) : null;
       const mine = resp[q.id];
       if (certa != null) c.classList.add(mine === certa ? "certa" : "errada");
-      const ops = el("div", "opcoes");
+      const ops = el("div", "opcoes" + (temImgNasOpcoes(q) ? " com-img" : ""));
       q.opcoes.forEach((txt, idx) => {
-        const lab = el("label", "opcao");
         const inp = el("input");
         inp.type = "radio";
         inp.disabled = true;
         inp.checked = mine === idx;
-        lab.append(inp, el("span", null, txt));
+        let marca = null,
+          cl = "";
         if (certa != null && idx === certa) {
-          lab.classList.add("e-certa");
-          lab.append(el("span", "marca-resp", mine === idx ? "✓ Acertou" : "✓ Certa"));
+          cl = "e-certa";
+          marca = el("span", "marca-resp", mine === idx ? "✓ Acertou" : "✓ Certa");
         } else if (certa != null && idx === mine) {
-          lab.classList.add("e-errada");
-          lab.append(el("span", "marca-resp", "✗ Sua resposta"));
+          cl = "e-errada";
+          marca = el("span", "marca-resp", "✗ Sua resposta");
         }
+        const lab = montarOpcao(q, idx, inp, marca);
+        if (cl) lab.classList.add(cl);
         ops.append(lab);
       });
       c.append(ops);
@@ -1026,8 +1212,10 @@ function edCompacto(q, i) {
   if (q.obrigatoria) h.append(" ", el("span", "asterisco", "*"));
   txt.append(h);
   if (q.ajuda) txt.append(el("p", "f-ajuda", q.ajuda));
+  if (q.imagem) txt.append(imagem(q.imagem, "ed-thumb", "Imagem da pergunta"));
   const tags = el("div", "ed-tags");
   tags.append(el("span", "pill", q.tipo === "multipla" ? "◉ Múltipla escolha" : "¶ Discursiva"));
+  if (q.tipo === "multipla") tags.append(el("span", "pill cargo", pontosTxt(q.pontos)));
   if (q.tipo === "multipla" && !gabarito.has(q.id)) tags.append(el("span", "pill falta-cargo", "Sem gabarito"));
   if (q.tipo === "discursiva") tags.append(el("span", "pill", "Não vale ponto"));
   if (!q.obrigatoria) tags.append(el("span", "pill", "Opcional"));
@@ -1036,7 +1224,10 @@ function edCompacto(q, i) {
     const ul = el("ul", "ed-mini");
     q.opcoes.forEach((o, idx) => {
       const li = el("li", gabarito.get(q.id) === idx ? "certa" : "");
-      li.append(el("span", "bola"), el("span", null, o));
+      li.append(el("span", "bola"));
+      const oi = (q.opcoes_img || [])[idx];
+      if (oi) li.append(imagem(oi, "mini-img", ""));
+      li.append(el("span", null, o || (oi ? "(só imagem)" : "")));
       ul.append(li);
     });
     txt.append(ul);
@@ -1058,6 +1249,34 @@ function edCompacto(q, i) {
   cab.append(txt, ordem);
   c.append(cab);
   return c;
+}
+
+// abre o seletor de arquivo, reduz, envia e entrega o caminho
+function escolherImagem(tamanho, aoEnviar) {
+  const inp = el("input");
+  inp.type = "file";
+  inp.accept = "image/png,image/jpeg,image/webp,image/gif";
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    if (ocupado) return;
+    ocupado = true;
+    document.body.classList.add("ocupado");
+    toast("Enviando imagem…");
+    try {
+      const caminho = await enviarImagem(f, tamanho);
+      if (rascEd) rascEd.enviadas.push(caminho);
+      toast("Imagem pronta. 🖼️");
+      aoEnviar(caminho);
+    } catch (err) {
+      console.error(err);
+      toast(err.message || "Não deu para enviar a imagem.", true);
+    } finally {
+      ocupado = false;
+      document.body.classList.remove("ocupado");
+    }
+  };
+  inp.click();
 }
 
 function edEditor() {
@@ -1098,11 +1317,23 @@ function edEditor() {
   });
   tipo.onchange = () => {
     e.tipo = tipo.value;
-    if (e.tipo === "multipla" && e.opcoes.length < 2) e.opcoes = ["", ""];
+    if (e.tipo === "multipla" && e.opcoes.length < 2) {
+      e.opcoes = ["", ""];
+      e.opcoes_img = [null, null];
+    }
     sujo();
     redesenha();
   };
-  linha.append(en, tipo);
+  const btImg = botao("🖼", "ghost icone-btn grande-img", () =>
+    escolherImagem(TAMANHO.enunciado, (c2) => {
+      e.imagem = c2;
+      sujo();
+      redesenha();
+    }),
+  );
+  btImg.title = e.imagem ? "Trocar a imagem da pergunta" : "Colocar imagem na pergunta";
+  btImg.setAttribute("aria-label", btImg.title);
+  linha.append(en, btImg, tipo);
   c.append(linha);
 
   const aj = el("input", "ed-ajuda");
@@ -1114,6 +1345,20 @@ function edEditor() {
     sujo();
   };
   c.append(aj);
+
+  if (e.imagem) {
+    const box = el("div", "ed-img");
+    box.append(imagem(e.imagem, "f-img", "Imagem da pergunta"));
+    const x = botao("×", "tirar-img", () => {
+      e.imagem = null;
+      sujo();
+      redesenha();
+    });
+    x.title = "Tirar a imagem";
+    x.setAttribute("aria-label", "Tirar a imagem da pergunta");
+    box.append(x);
+    c.append(box);
+  }
 
   if (e.tipo === "multipla") {
     const ops = el("div", "ed-opcoes");
@@ -1135,7 +1380,7 @@ function edEditor() {
       const inp = el("input");
       inp.type = "text";
       inp.maxLength = 200;
-      inp.placeholder = `Opção ${idx + 1}`;
+      inp.placeholder = e.opcoes_img[idx] ? `Opção ${idx + 1} (opcional, já tem imagem)` : `Opção ${idx + 1}`;
       inp.value = o;
       inp.dataset.foco = `op-${idx}`;
       inp.oninput = () => {
@@ -1148,6 +1393,7 @@ function edEditor() {
         ev.preventDefault();
         if (idx === e.opcoes.length - 1 && e.opcoes.length < 10) {
           e.opcoes.push("");
+          e.opcoes_img.push(null);
           redesenha(`op-${idx + 1}`);
         } else {
           const prox = document.querySelector(`.ed.editando [data-foco="op-${idx + 1}"]`);
@@ -1156,6 +1402,7 @@ function edEditor() {
       };
       const x = botao("×", "icone-x", () => {
         e.opcoes.splice(idx, 1);
+        e.opcoes_img.splice(idx, 1);
         if (e.certa === idx) e.certa = null;
         else if (e.certa > idx) e.certa--;
         sujo();
@@ -1163,7 +1410,29 @@ function edEditor() {
       });
       x.title = "Tirar alternativa";
       x.disabled = e.opcoes.length <= 2;
-      row.append(lab, inp, x);
+      const oi = e.opcoes_img[idx];
+      const bi = botao(oi ? "" : "🖼", "icone-x img-op" + (oi ? " tem" : ""), () =>
+        escolherImagem(TAMANHO.opcao, (c2) => {
+          e.opcoes_img[idx] = c2;
+          sujo();
+          redesenha(`op-${idx}`);
+        }),
+      );
+      bi.title = oi ? "Trocar a imagem desta alternativa" : "Colocar imagem nesta alternativa";
+      bi.setAttribute("aria-label", bi.title);
+      if (oi) bi.append(imagem(oi, "", ""));
+      row.append(lab, inp, bi);
+      if (oi) {
+        const ti = botao("🚫", "icone-x", () => {
+          e.opcoes_img[idx] = null;
+          sujo();
+          redesenha(`op-${idx}`);
+        });
+        ti.title = "Tirar a imagem desta alternativa";
+        ti.setAttribute("aria-label", ti.title);
+        row.append(ti);
+      }
+      row.append(x);
       ops.append(row);
     });
     c.append(ops);
@@ -1172,6 +1441,7 @@ function edEditor() {
       add.append(
         botao("Adicionar opção", "link", () => {
           e.opcoes.push("");
+          e.opcoes_img.push(null);
           sujo();
           redesenha(`op-${e.opcoes.length - 1}`);
         }),
@@ -1181,7 +1451,7 @@ function edEditor() {
     const dica = el("p", "ed-dica");
     if (e.certa == null) dica.append("Marque a bolinha da alternativa certa. Sem marcar, a pergunta fica sem gabarito (vale só pra zoeira).");
     else {
-      dica.append("Gabarito: ", el("b", null, (e.opcoes[e.certa] || `Opção ${e.certa + 1}`).trim() || `Opção ${e.certa + 1}`), " ");
+      dica.append("Gabarito: ", el("b", null, (e.opcoes[e.certa] || "").trim() || `Opção ${e.certa + 1}`), " ");
       dica.append(
         botao("Tirar gabarito", "link", () => {
           e.certa = null;
@@ -1208,6 +1478,29 @@ function edEditor() {
   };
   ch.append(ci, el("span", null, "Obrigatória"));
   pe.append(ch);
+  if (e.tipo === "multipla") {
+    const peso = el("label", "ed-peso");
+    const pi = el("input");
+    pi.type = "number";
+    pi.min = "0.1";
+    pi.max = "99.9";
+    pi.step = "0.1";
+    pi.inputMode = "decimal";
+    pi.value = Number(e.pontos).toFixed(1);
+    pi.dataset.foco = "ed-peso";
+    pi.oninput = () => {
+      e.pontos = Number(String(pi.value).replace(",", "."));
+      sujo();
+    };
+    pi.onblur = () => {
+      const v = Math.round(Number(e.pontos) * 10) / 10;
+      if (v >= 0.1 && v <= 99.9) pi.value = v.toFixed(1);
+    };
+    peso.append(el("span", null, "Vale"), pi, el("span", null, "pts"));
+    peso.title = e.certa == null ? "Sem gabarito a questão não conta ponto" : "Peso da questão (em décimos)";
+    if (e.certa == null) peso.classList.add("sem-gab");
+    pe.append(peso);
+  }
   const original = e.id && perguntas.find((q) => q.id === e.id);
   if (original) {
     const dup = botao("⧉", "ghost icone-btn", () => duplicarPergunta(original));
@@ -1289,9 +1582,13 @@ function cartaoResposta(t) {
   d.open = abertos.has(t.user_id);
   d.ontoggle = () => (d.open ? abertos.add(t.user_id) : abertos.delete(t.user_id));
   const s = el("summary");
-  const { acertos, total } = contar(t.respostas || {});
+  const { acertos, total, nota: pts, notaMax } = contar(t.respostas || {});
   s.append(pessoa(t.user_id));
-  if (total) s.append(el("span", "placar", `🎯 ${acertos}/${total}`));
+  if (total) {
+    const pl = el("span", "placar", `🎯 ${num(pts)}/${num(notaMax)}`);
+    pl.title = `Acertou ${acertos} de ${total}`;
+    s.append(pl);
+  }
   s.append(el("span", "pill " + t.status, ROTULO[t.status]));
   if (t.status === "aprovado") s.append(el("span", "pill " + (t.cargo_dado ? "cargo" : "falta-cargo"), t.cargo_dado ? "🏅 Cargo dado" : "Dar cargo"));
   s.append(el("span", "quando", dataHora(t.enviado_em)));
@@ -1301,7 +1598,7 @@ function cartaoResposta(t) {
   const resp = t.respostas || {};
   perguntas.forEach((q, i) => {
     const it = el("div", "resp-item");
-    it.append(el("p", "f-num", `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
+    it.append(topoPergunta(q, `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
     const v = resp[q.id];
     if (q.tipo === "multipla") {
       const certa = gabarito.has(q.id) ? gabarito.get(q.id) : null;
@@ -1309,10 +1606,14 @@ function cartaoResposta(t) {
       else {
         const ok = certa == null ? null : v === certa;
         const p = el("p", "valor" + (ok === true ? " ok" : ok === false ? " nao" : ""));
-        p.append(el("span", null, ok === true ? "✓" : ok === false ? "✗" : "•"), el("span", null, q.opcoes[v] ?? `Opção ${v + 1}`));
+        p.append(el("span", null, ok === true ? "✓" : ok === false ? "✗" : "•"));
+        const vi = (q.opcoes_img || [])[v];
+        if (vi) p.append(imagem(vi, "mini-img", ""));
+        p.append(el("span", null, q.opcoes[v] || `Alternativa ${String.fromCharCode(65 + v)}`));
         it.append(p);
       }
-      if (certa != null && v !== certa) it.append(el("p", "gab", "Certa: " + q.opcoes[certa]));
+      if (certa != null && v !== certa)
+        it.append(el("p", "gab", "Certa: " + (q.opcoes[certa] || `Alternativa ${String.fromCharCode(65 + certa)}`)));
     } else {
       it.append(v ? el("p", "valor", v) : el("p", "valor resp-vazia", "Em branco"));
     }

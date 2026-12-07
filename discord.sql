@@ -160,7 +160,12 @@ begin
     -- só avisa quando o resultado muda para aprovado/reprovado
     if new.status = old.status or new.status = 'pendente' then return new; end if;
 
-    placar := case when coalesce(new.total, 0) > 0
+    placar := case when coalesce(new.nota_max, 0) > 0
+                   then format(E'\n\n🎯 Tirou **%s de %s** pontos (acertou %s de %s).',
+                               replace(to_char(new.nota, 'FM990.0'), '.', ','),
+                               replace(to_char(new.nota_max, 'FM990.0'), '.', ','),
+                               new.acertos, new.total)
+                   when coalesce(new.total, 0) > 0
                    then format(E'\n\n🎯 Acertou **%s de %s** nas objetivas.', new.acertos, new.total)
                    else '' end;
     obs := case when new.comentario is not null

@@ -7,7 +7,9 @@
 --
 --  Cria:
 --   - qz_config:     título, descrição, nome do cargo, prova aberta/fechada
---   - qz_perguntas:  as perguntas (múltipla escolha ou discursiva)
+--   - qz_perguntas:  as perguntas (múltipla escolha ou discursiva), com
+--                    imagem opcional no enunciado e nas alternativas e peso
+--   - qz-imagens:    pasta das imagens (o site já manda reduzidas, em WEBP)
 --   - qz_gabarito:   a alternativa certa de cada pergunta (só o admin lê)
 --   - qz_tentativas: a prova entregue de cada pessoa (uma por pessoa)
 --  Tudo que muda dado passa por funções que conferem as regras aqui no
@@ -34,7 +36,7 @@ create table if not exists public.qz_config (
   titulo        text not null default 'Prova de admissão do DiEx'
                   check (char_length(titulo) between 1 and 120),
   descricao     text not null default
-                  'Responda com sinceridade (ou não). Quem passar ganha o cargo. Quem reprovar ganha o nosso desprezo.'
+                  'Se tem placa, tem história, essa prova surgiu por tretinhas do tipo "Pq tirou meu cargo!? 😡😡", pra evitar isso, fiz uma prova básica pra quem realmente é do DiEx. Acerte ao menos 6, ou nos convença com uma boa resposta discursiva :)'
                   check (char_length(descricao) <= 1500),
   cargo         text not null default 'Aprovado no DiEx'
                   check (char_length(cargo) between 1 and 60),
@@ -42,6 +44,10 @@ create table if not exists public.qz_config (
   atualizado_em timestamptz not null default now()
 );
 insert into public.qz_config (id) values (1) on conflict do nothing;
+alter table public.qz_config alter column descricao set default 'Se tem placa, tem história, essa prova surgiu por tretinhas do tipo "Pq tirou meu cargo!? 😡😡", pra evitar isso, fiz uma prova básica pra quem realmente é do DiEx. Acerte ao menos 6, ou nos convença com uma boa resposta discursiva :)';
+-- troca o texto antigo de exemplo pela descrição oficial (só se ninguém editou ainda)
+update public.qz_config set descricao = 'Se tem placa, tem história, essa prova surgiu por tretinhas do tipo "Pq tirou meu cargo!? 😡😡", pra evitar isso, fiz uma prova básica pra quem realmente é do DiEx. Acerte ao menos 6, ou nos convença com uma boa resposta discursiva :)'
+ where id = 1 and descricao = 'Responda com sinceridade (ou não). Quem passar ganha o cargo. Quem reprovar ganha o nosso desprezo.';
 
 -- ---------------------------------------------------------------------
 --  Perguntas e gabarito
@@ -57,6 +63,16 @@ create table if not exists public.qz_perguntas (
   criada_em   timestamptz not null default now()
 );
 create index if not exists qz_perguntas_ordem on public.qz_perguntas (ordem);
+
+-- imagens (caminhos na pasta qz-imagens) e o peso da questão em décimos
+alter table public.qz_perguntas add column if not exists imagem     text;
+alter table public.qz_perguntas add column if not exists opcoes_img jsonb not null default '[]'::jsonb;
+alter table public.qz_perguntas add column if not exists pontos     numeric(3,1) not null default 1.0;
+-- diz se a questão conta ponto (tem gabarito) sem revelar qual é a certa
+alter table public.qz_perguntas add column if not exists vale_ponto boolean not null default false;
+do $$ begin
+  alter table public.qz_perguntas add constraint qz_pontos_validos check (pontos between 0.1 and 99.9);
+exception when duplicate_object then null; end $$;
 
 -- a certa fica separada: a galera lê as perguntas, mas nunca o gabarito
 create table if not exists public.qz_gabarito (
@@ -81,6 +97,8 @@ create table if not exists public.qz_tentativas (
   cargo_dado  boolean not null default false
 );
 create index if not exists qz_tentativas_enviado on public.qz_tentativas (enviado_em desc);
+alter table public.qz_tentativas add column if not exists nota     numeric(6,1);
+alter table public.qz_tentativas add column if not exists nota_max numeric(6,1);
 
 -- ---------------------------------------------------------------------
 --  Quem lê o quê
@@ -115,10 +133,14 @@ grant select on public.qz_perguntas, public.qz_gabarito, public.qz_tentativas to
 -- ---------------------------------------------------------------------
 --  Conta acertos de uma prova com o gabarito atual
 -- ---------------------------------------------------------------------
-create or replace function public.qz_contar(p_respostas jsonb, out acertos int, out total int)
+drop function if exists public.qz_contar(jsonb);
+create or replace function public.qz_contar(
+  p_respostas jsonb, out acertos int, out total int, out nota numeric, out nota_max numeric)
 language sql stable security definer set search_path = public as $$
   select count(*) filter (where (p_respostas ->> g.pergunta_id::text) = g.certa::text)::int,
-         count(*)::int
+         count(*)::int,
+         coalesce(sum(p.pontos) filter (where (p_respostas ->> g.pergunta_id::text) = g.certa::text), 0),
+         coalesce(sum(p.pontos), 0)
     from public.qz_gabarito g
     join public.qz_perguntas p on p.id = g.pergunta_id
    where p.tipo = 'multipla';
@@ -209,40 +231,63 @@ end $$;
 -- ---------------------------------------------------------------------
 --  Admin: perguntas
 -- ---------------------------------------------------------------------
+-- caminho de imagem aceito: perguntas/<uuid>.webp (ou .jpg) que já está na pasta
+create or replace function public.qz_imagem_ok(p text) returns boolean
+language sql stable security definer set search_path = public, storage as $$
+  select p is null or (
+    p ~ '^perguntas/[0-9a-f-]{36}\.(webp|jpg)$'
+    and exists (select 1 from storage.objects where bucket_id = 'qz-imagens' and name = p));
+$$;
+
+drop function if exists public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean);
 create or replace function public.qz_salvar_pergunta(
   p_id uuid, p_tipo text, p_enunciado text, p_ajuda text,
-  p_opcoes jsonb, p_certa int, p_obrigatoria boolean
+  p_opcoes jsonb, p_certa int, p_obrigatoria boolean,
+  p_imagem text, p_opcoes_img jsonb, p_pontos numeric
 ) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare
   novo   uuid := p_id;
   ops    jsonb := '[]'::jsonb;
-  item   jsonb;
+  imgs   jsonb := '[]'::jsonb;
   txt    text;
+  img    text;
+  i      int;
+  n      int;
+  pts    numeric(3,1);
 begin
   if not eh_admin() then raise exception 'Só o admin pode fazer isso.'; end if;
   if p_tipo not in ('multipla', 'discursiva') then raise exception 'Tipo de pergunta inválido.'; end if;
   if coalesce(btrim(p_enunciado), '') = '' then raise exception 'Escreva a pergunta.'; end if;
+  if not qz_imagem_ok(nullif(p_imagem, '')) then raise exception 'A imagem da pergunta não foi encontrada. Envie de novo.'; end if;
+  pts := round(coalesce(p_pontos, 1), 1);
+  if pts < 0.1 or pts > 99.9 then raise exception 'O peso vai de 0,1 a 99,9.'; end if;
 
   if p_tipo = 'multipla' then
     if p_opcoes is null or jsonb_typeof(p_opcoes) <> 'array' then raise exception 'Alternativas inválidas.'; end if;
-    for item in select * from jsonb_array_elements(p_opcoes) loop
-      txt := case when jsonb_typeof(item) = 'string' then btrim(item #>> '{}') end;
-      if coalesce(txt, '') = '' then raise exception 'Tem alternativa vazia.'; end if;
-      ops := ops || to_jsonb(left(txt, 200));
+    n := jsonb_array_length(p_opcoes);
+    if n < 2  then raise exception 'Coloque pelo menos 2 alternativas.'; end if;
+    if n > 10 then raise exception 'No máximo 10 alternativas.'; end if;
+    if p_opcoes_img is not null and jsonb_typeof(p_opcoes_img) <> 'array' then raise exception 'Imagens inválidas.'; end if;
+    for i in 0 .. n - 1 loop
+      txt := case when jsonb_typeof(p_opcoes -> i) = 'string' then btrim(p_opcoes ->> i) else '' end;
+      img := case when p_opcoes_img is not null and jsonb_typeof(p_opcoes_img -> i) = 'string'
+                  then nullif(p_opcoes_img ->> i, '') end;
+      if not qz_imagem_ok(img) then raise exception 'A imagem da alternativa % não foi encontrada. Envie de novo.', i + 1; end if;
+      if txt = '' and img is null then raise exception 'A alternativa % está vazia (coloque texto ou imagem).', i + 1; end if;
+      ops  := ops  || to_jsonb(left(txt, 200));
+      imgs := imgs || coalesce(to_jsonb(img), 'null'::jsonb);
     end loop;
-    if jsonb_array_length(ops) < 2  then raise exception 'Coloque pelo menos 2 alternativas.'; end if;
-    if jsonb_array_length(ops) > 10 then raise exception 'No máximo 10 alternativas.'; end if;
-    if p_certa is not null and (p_certa < 0 or p_certa >= jsonb_array_length(ops)) then
+    if p_certa is not null and (p_certa < 0 or p_certa >= n) then
       raise exception 'A alternativa certa não existe.';
     end if;
   end if;
 
   if novo is null then
-    insert into qz_perguntas (ordem, tipo, enunciado, ajuda, opcoes, obrigatoria)
+    insert into qz_perguntas (ordem, tipo, enunciado, ajuda, opcoes, opcoes_img, imagem, pontos, obrigatoria)
     values ((select coalesce(max(ordem), 0) + 1 from qz_perguntas), p_tipo,
             left(btrim(p_enunciado), 500), nullif(left(btrim(coalesce(p_ajuda, '')), 300), ''),
-            ops, coalesce(p_obrigatoria, true))
+            ops, imgs, nullif(p_imagem, ''), pts, coalesce(p_obrigatoria, true))
     returning id into novo;
   else
     update qz_perguntas set
@@ -250,6 +295,9 @@ begin
       enunciado = left(btrim(p_enunciado), 500),
       ajuda = nullif(left(btrim(coalesce(p_ajuda, '')), 300), ''),
       opcoes = ops,
+      opcoes_img = imgs,
+      imagem = nullif(p_imagem, ''),
+      pontos = pts,
       obrigatoria = coalesce(p_obrigatoria, true)
     where id = novo;
     if not found then raise exception 'Essa pergunta não existe mais.'; end if;
@@ -261,8 +309,31 @@ begin
   else
     delete from qz_gabarito where pergunta_id = novo;
   end if;
+  update qz_perguntas set vale_ponto = (p_tipo = 'multipla' and p_certa is not null) where id = novo;
   return novo;
 end $$;
+
+-- ---------------------------------------------------------------------
+--  Pasta das imagens das perguntas (pública para ler, só o admin envia)
+--  O site já reduz e converte as imagens antes de enviar (WEBP, leve).
+-- ---------------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('qz-imagens', 'qz-imagens', true, 1048576, array['image/webp', 'image/jpeg'])
+on conflict (id) do update set
+  public = true,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "qz imagens envia" on storage.objects;
+drop policy if exists "qz imagens ve"    on storage.objects;
+drop policy if exists "qz imagens apaga" on storage.objects;
+create policy "qz imagens envia" on storage.objects for insert to authenticated
+  with check (bucket_id = 'qz-imagens' and public.eh_admin()
+              and name ~ '^perguntas/[0-9a-f-]{36}\.(webp|jpg)$');
+create policy "qz imagens ve" on storage.objects for select to authenticated
+  using (bucket_id = 'qz-imagens' and public.eh_admin());
+create policy "qz imagens apaga" on storage.objects for delete to authenticated
+  using (bucket_id = 'qz-imagens' and public.eh_admin());
 
 create or replace function public.qz_apagar_pergunta(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
@@ -312,6 +383,8 @@ begin
     comentario  = nullif(left(btrim(coalesce(p_comentario, '')), 500), ''),
     acertos     = c.acertos,
     total       = c.total,
+    nota        = c.nota,
+    nota_max    = c.nota_max,
     avaliado_em = case when p_status = 'pendente' then null else now() end,
     cargo_dado  = case when p_status = 'aprovado' then cargo_dado else false end
   where user_id = p_user;
@@ -337,10 +410,11 @@ end $$;
 --  Quem pode chamar cada função
 -- ---------------------------------------------------------------------
 revoke all on function public.qz_contar(jsonb) from public, anon, authenticated;
+revoke all on function public.qz_imagem_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_enviar(jsonb) from public, anon;
 revoke all on function public.qz_minha_correcao() from public, anon;
 revoke all on function public.qz_salvar_config(text, text, text, boolean) from public, anon;
-revoke all on function public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean) from public, anon;
+revoke all on function public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric) from public, anon;
 revoke all on function public.qz_apagar_pergunta(uuid) from public, anon;
 revoke all on function public.qz_mover_pergunta(uuid, int) from public, anon;
 revoke all on function public.qz_avaliar(uuid, text, text) from public, anon;
@@ -350,7 +424,7 @@ grant execute on function
   public.qz_enviar(jsonb),
   public.qz_minha_correcao(),
   public.qz_salvar_config(text, text, text, boolean),
-  public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean),
+  public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric),
   public.qz_apagar_pergunta(uuid),
   public.qz_mover_pergunta(uuid, int),
   public.qz_avaliar(uuid, text, text),
