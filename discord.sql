@@ -67,6 +67,19 @@ begin
 end $$;
 
 -- nick + foto do Discord da pessoa no topo do aviso
+-- foto do Discord da pessoa: lida do próprio login (auth.users), que é
+-- atualizado toda vez que ela entra com o Discord. A cópia em "perfis" pode
+-- estar velha (alguém que trocou a foto e não entrou de novo no site),
+-- e foto velha aparece quebrada no Discord.
+create or replace function qz_bot.foto(p uuid) returns text
+language sql stable security definer set search_path = public, auth as $$
+  select case
+    when coalesce(u.raw_user_meta_data->>'avatar_url', pf.avatar) like 'https://cdn.discordapp.com/%'
+    then coalesce(u.raw_user_meta_data->>'avatar_url', pf.avatar) end
+  from auth.users u left join public.perfis pf on pf.id = u.id
+  where u.id = p;
+$$;
+
 create or replace function qz_bot.com_autor(msg jsonb, p uuid) returns jsonb
 language plpgsql stable security definer set search_path = public, qz_bot as $$
 declare pf public.perfis;
@@ -74,7 +87,7 @@ begin
   select * into pf from public.perfis where id = p;
   return jsonb_set(msg, '{embeds,0,author}', jsonb_strip_nulls(jsonb_build_object(
     'name', left(coalesce(pf.nick, 'Alguém'), 100),
-    'icon_url', case when pf.avatar like 'https://cdn.discordapp.com/%' then pf.avatar end)));
+    'icon_url', qz_bot.foto(p))));
 end $$;
 
 -- foto grande da pessoa no aviso (no canto do embed)
@@ -82,8 +95,8 @@ create or replace function qz_bot.com_foto(msg jsonb, p uuid) returns jsonb
 language plpgsql stable security definer set search_path = public, qz_bot as $$
 declare foto text;
 begin
-  select avatar into foto from public.perfis where id = p;
-  if foto is null or foto not like 'https://cdn.discordapp.com/%' then return msg; end if;
+  foto := qz_bot.foto(p);
+  if foto is null then return msg; end if;
   -- pede a versão de 256 px da foto
   foto := regexp_replace(foto, '\?.*$', '') || '?size=256';
   return jsonb_set(msg, '{embeds,0,thumbnail}', jsonb_build_object('url', foto));

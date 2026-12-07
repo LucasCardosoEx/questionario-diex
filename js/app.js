@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207e";
+const VERSAO = "20261207f";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -493,7 +493,7 @@ function textoErro(e) {
   return m || "Algo deu errado. Tente de novo.";
 }
 
-async function salvarPerfil() {
+async function salvarPerfil(forcar = false) {
   const u = session.user;
   const p = {
     id: u.id,
@@ -507,7 +507,7 @@ async function salvarPerfil() {
   const marca = `${p.nick}|${p.avatar || ""}`;
   try {
     const salvo = JSON.parse(lerLocal(chave) || "null");
-    if (salvo && salvo.marca === marca && Date.now() - salvo.em < 6 * 3600_000) return;
+    if (!forcar && salvo && salvo.marca === marca && Date.now() - salvo.em < 6 * 3600_000) return;
   } catch {}
   // o banco troca nick e foto pelos dados reais do Discord
   const { error } = await sb.from("perfis").upsert(p);
@@ -645,6 +645,7 @@ async function entregar() {
     if (q.tipo === "multipla" && typeof v === "number") respostas[q.id] = v;
     if (q.tipo === "discursiva" && typeof v === "string" && v.trim()) respostas[q.id] = v.trim().slice(0, MAX_TEXTO);
   }
+  await salvarPerfil(true); // nick e foto atualizados antes do aviso no Discord
   if (await chamar("qz_enviar", { p_respostas: respostas }, "Prova entregue! 📨")) {
     salvarRascunho({});
     som("salvar");
@@ -941,6 +942,7 @@ function revisandoId() {
   return m && souAdmin ? m[1] : null;
 }
 
+let fotoVelhaAvisada = false;
 function renderConta() {
   const box = $("#conta");
   box.replaceChildren();
@@ -954,8 +956,16 @@ function renderConta() {
       adm.append(el("span", "adm-icone", noAdmin ? "📝" : "⚙"), el("span", "adm-txt", noAdmin ? "Prova" : "Admin"));
       box.append(adm);
     }
+    const minhaFoto = avatar(meuId());
+    if (minhaFoto.tagName === "IMG") {
+      minhaFoto.addEventListener("error", () => {
+        if (fotoVelhaAvisada) return;
+        fotoVelhaAvisada = true;
+        aviso("Sua foto do Discord mudou desde o seu último login. Saia e entre de novo pra ela aparecer certa (inclusive no aviso do resultado).");
+      });
+    }
     box.append(
-      avatar(meuId()),
+      minhaFoto,
       el("span", "conta-nick", perfil(meuId()).nick),
       botao("Sair", "ghost", () => sb.auth.signOut()),
     );
