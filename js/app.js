@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206d";
+const VERSAO = "20261206e";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -961,7 +961,6 @@ function topoPergunta(q, texto) {
   const t = el("div", "f-perg-topo");
   t.append(el("p", "f-num", texto));
   if (q.tipo === "multipla" && q.vale_ponto) t.append(el("span", "f-pontos", pontosTxt(q.pontos)));
-  else if (q.tipo === "discursiva") t.append(el("span", "f-pontos zero", "Não vale ponto"));
   return t;
 }
 
@@ -1244,7 +1243,6 @@ function edCompacto(q, i) {
   tags.append(el("span", "pill", q.tipo === "multipla" ? "◉ Múltipla escolha" : "¶ Discursiva"));
   if (q.tipo === "multipla") tags.append(el("span", "pill cargo", pontosTxt(q.pontos)));
   if (q.tipo === "multipla" && !gabarito.has(q.id)) tags.append(el("span", "pill falta-cargo", "Sem gabarito"));
-  if (q.tipo === "discursiva") tags.append(el("span", "pill", "Não vale ponto"));
   if (!q.obrigatoria) tags.append(el("span", "pill", "Opcional"));
   txt.append(tags);
   if (q.tipo === "multipla") {
@@ -1491,7 +1489,7 @@ function edEditor() {
     if (e.id && tentativas.length)
       c.append(el("p", "ed-dica", `⚠ Já tem ${tentativas.length} prova(s) entregue(s). Mudar a ordem das alternativas ou o gabarito muda a correção delas.`));
   } else {
-    c.append(el("div", "ed-discursiva", "Texto de resposta longa · não vale ponto, é só pra rir depois"));
+    c.append(el("div", "ed-discursiva", "Texto de resposta longa"));
   }
 
   const pe = el("div", "ed-pe");
