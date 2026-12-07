@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207f";
+const VERSAO = "20261207g";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -2184,7 +2184,14 @@ function campoNota(t, q) {
     if (r) {
       // sem som aqui: as setinhas mudam a nota de 0,1 em 0,1
       toast(valor === null ? "Nota tirada." : `Nota ${num(valor)} salva.`);
-      await carregar();
+      // atualiza só aqui na tela (sem recarregar tudo): a nota do topo e a
+      // barra de baixo recalculam na hora; o aviso do tempo real que chega
+      // depois traz os mesmos dados e não redesenha de novo
+      const notas = { ...(t.notas_disc || {}) };
+      if (valor === null) delete notas[q.id];
+      else notas[q.id] = valor;
+      t.notas_disc = notas;
+      render(true);
     }
   };
   // salva só quando você para de mexer (~0,8 s) ou sai do campo
@@ -2301,7 +2308,12 @@ function render(forcar = false) {
   const foco = ativo && ativo.dataset ? ativo.dataset.foco : null;
   const sel = foco && "selectionStart" in ativo ? [ativo.selectionStart, ativo.selectionEnd] : null;
 
+  // redesenhar a mesma página não pode pular a rolagem pro topo
+  const mesmaPagina = render.ultimaPagina === location.hash;
+  render.ultimaPagina = location.hash;
+  const rolagem = window.scrollY;
   app.replaceChildren(rota === "admin" ? viewAdmin() : viewProva());
+  if (mesmaPagina && window.scrollY !== rolagem) window.scrollTo(0, rolagem);
 
   if (foco) {
     const f = app.querySelector(`[data-foco="${foco}"]`);
