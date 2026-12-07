@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206f";
+const VERSAO = "20261206g";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -1215,6 +1215,8 @@ function viewAdmin() {
   topo.append(tit, seg);
   box.append(topo);
 
+  box.append(resumoPontos());
+
   const st = el("div", "status-prova" + (config.aberto ? " aberta" : ""));
   const txt = el("span");
   txt.append(el("span", "bolinha"), el("b", null, config.aberto ? "Prova aberta" : "Prova fechada"));
@@ -1225,6 +1227,30 @@ function viewAdmin() {
   if (abaAdmin === "respostas") box.append(adminRespostas());
   else if (abaAdmin === "ajustes") box.append(adminAjustes());
   else box.append(adminPerguntas());
+  return box;
+}
+
+// soma dos pontos da prova que está sendo montada (igual ao "Total de pontos" do Forms)
+function resumoPontos() {
+  const conta = (q) => Number(q.pontos) > 0 && (q.tipo === "discursiva" || gabarito.has(q.id));
+  const obj = perguntas.filter((q) => q.tipo === "multipla" && conta(q));
+  const disc = perguntas.filter((q) => q.tipo === "discursiva" && conta(q));
+  const semGab = perguntas.filter((q) => q.tipo === "multipla" && Number(q.pontos) > 0 && !gabarito.has(q.id));
+  const soma = (l) => l.reduce((t, q) => t + Number(q.pontos), 0);
+  const total = soma(obj) + soma(disc);
+
+  const box = el("div", "resumo-pontos");
+  const tot = el("div", "rp-total");
+  tot.append(el("span", null, "Total de pontos"), el("b", null, num(total)));
+  box.append(tot);
+  const det = el("div", "rp-det");
+  det.append(
+    el("span", null, `◉ ${obj.length} objetiva${obj.length === 1 ? "" : "s"} · ${num(soma(obj))} pts`),
+    el("span", null, `¶ ${disc.length} discursiva${disc.length === 1 ? "" : "s"} · ${num(soma(disc))} pts`),
+  );
+  if (semGab.length)
+    det.append(el("span", "rp-alerta", `⚠ ${semGab.length} objetiva${semGab.length === 1 ? "" : "s"} sem gabarito (não conta${semGab.length === 1 ? "" : "m"})`));
+  box.append(det);
   return box;
 }
 

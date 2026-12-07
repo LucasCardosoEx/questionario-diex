@@ -1096,3 +1096,19 @@ img.quebrada { min-height: 60px; min-width: 120px; opacity: 0.4; }
 .nota-campo { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; font-weight: 600; color: var(--muted); flex-wrap: wrap; }
 .nota-campo input { width: 76px; min-height: 36px; padding: 6px 8px; text-align: center; font-weight: 700; color: var(--ouro); }
 button.mini { min-height: 32px; padding: 4px 10px; font-size: 12px; }
+.resumo-pontos {
+  display: flex;
+  align-items: center;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(232, 180, 76, 0.45);
+  background: linear-gradient(135deg, rgba(232, 180, 76, 0.12), transparent 70%), var(--surface);
+}
+.rp-total { display: flex; align-items: baseline; gap: 10px; }
+.rp-total span { color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.rp-total b { font-family: var(--body); font-weight: 700; font-size: 28px; color: var(--ouro); line-height: 1; }
+.rp-det { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
+.rp-alerta { color: #ffb3c0; font-weight: 600; }
