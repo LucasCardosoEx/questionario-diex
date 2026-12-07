@@ -33,7 +33,7 @@ end $$;
 -- ---------------------------------------------------------------------
 create table if not exists public.qz_config (
   id            int primary key default 1 check (id = 1),
-  titulo        text not null default 'Prova de admissão do DiEx'
+  titulo        text not null default 'Prova do cargo do DiEx'
                   check (char_length(titulo) between 1 and 120),
   descricao     text not null default
                   'Se tem placa, tem história, essa prova surgiu por tretinhas do tipo "Pq tirou meu cargo!? 😡😡", pra evitar isso, fiz uma prova básica pra quem realmente é do DiEx. Acerte ao menos 6, ou nos convença com uma boa resposta discursiva :)'
@@ -45,6 +45,10 @@ create table if not exists public.qz_config (
 );
 insert into public.qz_config (id) values (1) on conflict do nothing;
 alter table public.qz_config alter column descricao set default 'Se tem placa, tem história, essa prova surgiu por tretinhas do tipo "Pq tirou meu cargo!? 😡😡", pra evitar isso, fiz uma prova básica pra quem realmente é do DiEx. Acerte ao menos 6, ou nos convença com uma boa resposta discursiva :)';
+alter table public.qz_config alter column titulo set default 'Prova do cargo do DiEx';
+-- título antigo ("de admissão") vira "do cargo" (só se ninguém trocou)
+update public.qz_config set titulo = 'Prova do cargo do DiEx'
+ where id = 1 and titulo = 'Prova de admissão do DiEx';
 -- troca o texto antigo de exemplo pela descrição oficial (só se ninguém editou ainda)
 update public.qz_config set descricao = 'Se tem placa, tem história, essa prova surgiu por tretinhas do tipo "Pq tirou meu cargo!? 😡😡", pra evitar isso, fiz uma prova básica pra quem realmente é do DiEx. Acerte ao menos 6, ou nos convença com uma boa resposta discursiva :)'
  where id = 1 and descricao = 'Responda com sinceridade (ou não). Quem passar ganha o cargo. Quem reprovar ganha o nosso desprezo.';
