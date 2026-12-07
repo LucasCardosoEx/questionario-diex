@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207c";
+const VERSAO = "20261207d";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -637,7 +637,7 @@ async function entregar() {
   }
   if (await chamar("qz_enviar", { p_respostas: respostas }, "Prova entregue! 📨")) {
     salvarRascunho({});
-    som("confirmar");
+    som("salvar");
     confete(40);
     await carregar();
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1105,8 +1105,22 @@ async function enviarProgresso(forcar = false) {
   if (error) console.warn("progresso", error.message);
 }
 
+// Som de abertura (fase.mp3) quando a pessoa começa a prova. O navegador só
+// deixa tocar som depois de um toque na página, então toca no primeiro toque
+// dentro da prova (uma vez por vez que a página abre).
+let tocouAbertura = false;
+function somDeAbertura() {
+  if (tocouAbertura || !fazendoAgora()) return false;
+  tocouAbertura = true;
+  som("fase");
+  return true;
+}
+
 // em qual pergunta a pessoa está (a última que ela tocou)
 function marcarPerguntaAtual(e) {
+  // discursiva: o primeiro clique no campo de texto toca a abertura
+  // (nas alternativas quem toca é o próprio clique na opção)
+  if (e.type === "focusin" && e.target && e.target.tagName === "TEXTAREA" && e.target.closest(".form")) somDeAbertura();
   const c = e.target && e.target.closest && e.target.closest(".f-perg[data-id]");
   if (!c) return;
   const i = perguntas.findIndex((q) => q.id === c.dataset.id);
@@ -1187,6 +1201,8 @@ function cartaoPergunta(q, i, r) {
       inp.dataset.foco = `r-${q.id}-${idx}`;
       inp.checked = r[q.id] === idx;
       inp.onchange = () => {
+        // o primeiro toque na prova toca a abertura; depois, cada escolha toca "confirmar"
+        if (!somDeAbertura()) som("confirmar");
         const atual = lerRascunho();
         atual[q.id] = idx;
         salvarRascunho(atual);
