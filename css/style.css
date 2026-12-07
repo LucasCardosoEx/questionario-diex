@@ -1212,3 +1212,5 @@ button.mini { min-height: 32px; padding: 4px 10px; font-size: 12px; }
 @media (max-width: 480px) {
   .opcoes.com-img .opcao { flex-basis: 140px; min-width: 120px; }
 }
+#pergunta-texto { white-space: pre-line; }
+.filtros .boletim { margin-left: auto; border-color: rgba(232, 180, 76, 0.5); }

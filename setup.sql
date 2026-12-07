@@ -259,15 +259,9 @@ begin
   delete from qz_fazendo where visto_em < now() - interval '1 day';
 end $$;
 
--- Depois da correção, a pessoa vê o gabarito da própria prova
-create or replace function public.qz_minha_correcao()
-returns table (pergunta_id uuid, certa int)
-language sql stable security definer set search_path = public as $$
-  select g.pergunta_id, g.certa
-    from qz_gabarito g
-   where exists (select 1 from qz_tentativas t
-                  where t.user_id = auth.uid() and t.status <> 'pendente');
-$$;
+-- A pessoa NÃO vê o gabarito nem depois da correção (pra ninguém passar
+-- as respostas pros outros). Remove a função antiga que mostrava.
+drop function if exists public.qz_minha_correcao();
 
 -- ---------------------------------------------------------------------
 --  Admin: configuração
@@ -540,7 +534,6 @@ revoke all on function public.qz_estou_fazendo(int, int, int) from public, anon;
 revoke all on function public.qz_imagem_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_video_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_enviar(jsonb) from public, anon;
-revoke all on function public.qz_minha_correcao() from public, anon;
 revoke all on function public.qz_salvar_config(text, text, text, boolean) from public, anon;
 revoke all on function public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric, text) from public, anon;
 revoke all on function public.qz_apagar_pergunta(uuid) from public, anon;
@@ -550,7 +543,6 @@ revoke all on function public.qz_marcar_cargo(uuid, boolean) from public, anon;
 revoke all on function public.qz_liberar(uuid) from public, anon;
 grant execute on function
   public.qz_enviar(jsonb),
-  public.qz_minha_correcao(),
   public.qz_salvar_config(text, text, text, boolean),
   public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric, text),
   public.qz_apagar_pergunta(uuid),

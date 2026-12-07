@@ -6,6 +6,7 @@
 --   • 📝 Alguém entregou a prova (pra você saber que tem correção)
 --   • ✅ Passou  → marca a pessoa e diz qual cargo ela ganhou
 --   • ❌ Reprovou → marca a pessoa (com uma zoeira)
+--   • 📊 Boletim (botão no painel): a nota de cada um corrigido, sem marcar ninguém
 --  Nada das respostas vai pro canal: só o resultado e os acertos.
 --
 --  O LINK DO WEBHOOK NÃO FICA NESTE ARQUIVO. Depois de rodar este SQL,
@@ -214,6 +215,76 @@ drop trigger if exists qz_aviso_discord on public.qz_tentativas;
 create trigger qz_aviso_discord
   after insert or update of status on public.qz_tentativas
   for each row execute function qz_bot.qz_mudar_tentativa();
+
+-- ---------------------------------------------------------------------
+--  Boletim: a nota de cada um num aviso só (botão no painel do admin)
+--  Só entra quem já foi corrigido. Ninguém é marcado (sem ping).
+-- ---------------------------------------------------------------------
+create or replace function qz_bot.num(n numeric) returns text
+language sql immutable as $$
+  select replace(to_char(coalesce(n, 0), 'FM990.0'), '.', ',');
+$$;
+
+create or replace function qz_bot.boletim() returns jsonb
+language plpgsql stable security definer set search_path = public, qz_bot as $$
+declare
+  cfg    public.qz_config;
+  linhas text;
+  n_ap   int;
+  n_rep  int;
+  media  numeric;
+  maximo numeric;
+begin
+  select * into cfg from public.qz_config where id = 1;
+  select string_agg(
+           case r.pos when 1 then '🥇' when 2 then '🥈' when 3 then '🥉' else '`' || r.pos || 'º`' end
+           || ' **' || replace(replace(r.nick, '*', ''), '_', '\_') || '** — '
+           || qz_bot.num(r.nota) || ' de ' || qz_bot.num(r.nota_max)
+           || case r.status when 'aprovado' then ' · ✅' else ' · ❌' end,
+           E'\n' order by r.pos),
+         count(*) filter (where r.status = 'aprovado'),
+         count(*) filter (where r.status = 'reprovado'),
+         avg(r.nota), max(r.nota_max)
+    into linhas, n_ap, n_rep, media, maximo
+    from (
+      select coalesce(p.nick, 'Alguém') as nick, t.nota, t.nota_max, t.status,
+             rank() over (order by coalesce(t.nota, 0) desc) as pos
+        from public.qz_tentativas t
+        left join public.perfis p on p.id = t.user_id
+       where t.status <> 'pendente'
+    ) r;
+  if linhas is null then return null; end if;
+  return jsonb_build_object('embeds', jsonb_build_array(jsonb_build_object(
+    'title', left('📊 Boletim — ' || cfg.titulo, 250),
+    'url', (select site from qz_bot.ajustes where id = 1),
+    'color', 15250508,
+    'description', left(linhas, 4000),
+    'footer', jsonb_build_object('text',
+      format('%s aprovado%s · %s reprovado%s · média %s de %s',
+             n_ap, case when n_ap = 1 then '' else 's' end,
+             n_rep, case when n_rep = 1 then '' else 's' end,
+             qz_bot.num(round(media, 1)), qz_bot.num(maximo))))));
+end $$;
+
+-- o botão "Mandar boletim no Discord" chama esta (só o admin)
+create or replace function public.qz_postar_notas() returns int
+language plpgsql security definer set search_path = public, qz_bot as $$
+declare
+  msg jsonb;
+  n   int;
+begin
+  if not eh_admin() then raise exception 'Só o admin pode fazer isso.'; end if;
+  if not exists (select 1 from vault.decrypted_secrets where name = 'qz_discord_webhook') then
+    raise exception 'O link do webhook ainda não foi salvo (veja o topo do discord.sql).';
+  end if;
+  select count(*) into n from public.qz_tentativas where status <> 'pendente';
+  if n = 0 then raise exception 'Ninguém foi corrigido ainda.'; end if;
+  msg := qz_bot.boletim();
+  perform qz_bot.enviar(msg);
+  return n;
+end $$;
+revoke all on function public.qz_postar_notas() from public, anon;
+grant execute on function public.qz_postar_notas() to authenticated;
 
 -- ---------------------------------------------------------------------
 --  Teste

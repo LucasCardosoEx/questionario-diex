@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207b";
+const VERSAO = "20261207c";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -19,7 +19,6 @@ let perfis = {}; // id -> { id, nick, avatar }
 let config = null; // { titulo, descricao, cargo, aberto }
 let perguntas = []; // na ordem da prova
 let minha = null; // a minha prova entregue (ou null)
-let correcao = null; // Map pergunta_id -> índice certo (só depois da correção)
 // só do admin
 let gabarito = new Map(); // pergunta_id -> índice certo
 let tentativas = []; // todas as provas entregues
@@ -556,11 +555,6 @@ async function carregarTudo() {
   perguntas = q.error ? [] : q.data || [];
   minha = m.error ? null : m.data;
 
-  correcao = null;
-  if (minha && minha.status !== "pendente") {
-    const r = await sb.rpc("qz_minha_correcao");
-    if (!r.error) correcao = new Map((r.data || []).map((x) => [x.pergunta_id, x.certa]));
-  }
 
   if (souAdmin) {
     const [g, t, p, f] = await Promise.all([
@@ -884,6 +878,37 @@ async function liberar(t) {
   if (await chamar("qz_liberar", { p_user: t.user_id }, `${nick} pode refazer a prova.`)) {
     abertos.delete(t.user_id);
     await carregar();
+  }
+}
+
+// boletim no Discord: a nota de cada um que já foi corrigido, sem marcar ninguém
+async function mandarBoletim() {
+  const lista = tentativas
+    .filter((t) => t.status !== "pendente")
+    .sort((a, b) => Number(b.nota || 0) - Number(a.nota || 0));
+  if (!lista.length) return toast("Ninguém foi corrigido ainda.", true);
+  const medalha = ["🥇", "🥈", "🥉"];
+  let pos = 0,
+    ultima = null;
+  const linhas = lista.map((t, i) => {
+    if (Number(t.nota) !== ultima) pos = i + 1; // empate fica na mesma posição
+    ultima = Number(t.nota);
+    return `${medalha[pos - 1] || pos + "º"} ${perfil(t.user_id).nick} — ${num(t.nota)} de ${num(t.nota_max)} ${t.status === "aprovado" ? "✅" : "❌"}`;
+  });
+  const pend = tentativas.length - lista.length;
+  const ok = await pergunta(
+    "Mandar o boletim no Discord?",
+    linhas.slice(0, 12).join("\n") +
+      (linhas.length > 12 ? `\n… e mais ${linhas.length - 12}` : "") +
+      (pend ? `\n\n${pend} prova(s) ainda sem correção ficam de fora.` : "") +
+      "\n\nNinguém é marcado no aviso.",
+    { ok: "Mandar boletim", icone: "📊" },
+  );
+  if (!ok) return;
+  const r = await chamar("qz_postar_notas", {});
+  if (r) {
+    som("confirmar");
+    toast(`Boletim enviado com ${r} nota${r === 1 ? "" : "s"}. 📊`);
   }
 }
 
@@ -1302,11 +1327,15 @@ function hash(s) {
   return h;
 }
 
-// as minhas respostas (com a correção, depois que o professor corrigir)
+// as minhas respostas, sem correção: o gabarito nunca aparece pra galera
+// (o professor conta pra cada um depois, pra ninguém passar as respostas)
 function revisao() {
   if (!perguntas.length) return null;
   const box = el("div");
-  box.append(el("h2", "secao-titulo", correcao ? "Sua prova corrigida" : "Suas respostas"));
+  box.append(
+    el("h2", "secao-titulo", "Suas respostas"),
+    el("p", "f-rodape-nota", "Só você e o professor veem. O gabarito não aparece aqui: ele conta pra cada um depois."),
+  );
   const resp = minha.respostas || {};
   perguntas.forEach((q, i) => {
     const c = el("section", "f-cartao f-perg");
@@ -1314,39 +1343,20 @@ function revisao() {
     if (q.imagem) c.append(imagem(q.imagem, "f-img", "Imagem da pergunta"));
     if (q.video) c.append(videoEl(q.video));
     if (q.tipo === "multipla") {
-      const certa = correcao && correcao.has(q.id) ? correcao.get(q.id) : null;
       const mine = resp[q.id];
-      if (certa != null) c.classList.add(mine === certa ? "certa" : "errada");
       const ops = el("div", "opcoes" + (temImgNasOpcoes(q) ? " com-img" : ""));
-      q.opcoes.forEach((txt, idx) => {
+      q.opcoes.forEach((_, idx) => {
         const inp = el("input");
         inp.type = "radio";
         inp.disabled = true;
         inp.checked = mine === idx;
-        let marca = null,
-          cl = "";
-        if (certa != null && idx === certa) {
-          cl = "e-certa";
-          marca = el("span", "marca-resp", mine === idx ? "✓ Acertou" : "✓ Certa");
-        } else if (certa != null && idx === mine) {
-          cl = "e-errada";
-          marca = el("span", "marca-resp", "✗ Sua resposta");
-        }
-        const lab = montarOpcao(q, idx, inp, marca);
-        if (cl) lab.classList.add(cl);
-        ops.append(lab);
+        ops.append(montarOpcao(q, idx, inp));
       });
       c.append(ops);
       if (typeof mine !== "number") c.append(el("p", "resp-vazia", "Em branco"));
     } else {
       const v = resp[q.id];
       c.append(v ? el("p", "resp-texto", v) : el("p", "resp-vazia", "Em branco"));
-      const dada = (minha.notas_disc || {})[q.id];
-      if (minha.status !== "pendente" && q.vale_ponto) {
-        const n = typeof dada === "number" ? dada : 0;
-        c.classList.add(n >= Number(q.pontos) ? "certa" : n > 0 ? "" : "errada");
-        c.append(el("p", "nota-disc", `Nota do professor: ${num(n)} de ${num(q.pontos)}`));
-      }
     }
     box.append(c);
   });
@@ -1933,6 +1943,10 @@ function adminRespostas() {
       }),
     ),
   );
+  const bol = botao("📊 Mandar boletim no Discord", "ghost boletim", mandarBoletim);
+  bol.disabled = !tentativas.some((t) => t.status !== "pendente");
+  bol.title = bol.disabled ? "Corrija pelo menos uma prova primeiro" : "Manda a nota de cada um que já foi corrigido";
+  filtros.append(bol);
   box.append(filtros);
 
   const lista = tentativas.filter((t) =>
@@ -2229,7 +2243,6 @@ function render(forcar = false) {
     config,
     perguntas,
     minha,
-    correcao && [...correcao],
     rota === "admin" ? [[...gabarito], tentativas, abaAdmin, filtro, editando] : 0,
   ]);
   if (!forcar && nova === assinatura) return;
