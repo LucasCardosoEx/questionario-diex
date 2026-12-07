@@ -230,7 +230,12 @@ begin
   end loop;
 
   if n = 0 then raise exception 'A prova ainda não tem perguntas.'; end if;
-  insert into qz_tentativas (user_id, respostas) values (uid, limpo);
+  begin
+    insert into qz_tentativas (user_id, respostas) values (uid, limpo);
+  exception when unique_violation then
+    -- dois cliques ao mesmo tempo: a primeira entrega vale
+    raise exception 'Você já entregou a prova.';
+  end;
   delete from qz_fazendo where user_id = uid;
 end $$;
 
@@ -254,7 +259,9 @@ begin
     respondidas = excluded.respondidas,
     total       = excluded.total,
     atual       = coalesce(excluded.atual, qz_fazendo.atual),
-    visto_em    = now();
+    visto_em    = now()
+  -- no máximo uma gravação a cada 2 s por pessoa (segura quem tentar inundar)
+  where qz_fazendo.visto_em < now() - interval '2 seconds';
   -- limpa quem largou a prova faz tempo
   delete from qz_fazendo where visto_em < now() - interval '1 day';
 end $$;
@@ -467,10 +474,11 @@ begin
   update qz_tentativas set
     status      = p_status,
     comentario  = nullif(left(btrim(coalesce(p_comentario, '')), 500), ''),
-    acertos     = c.acertos,
-    total       = c.total,
-    nota        = c.nota,
-    nota_max    = c.nota_max,
+    -- voltar para pendente esconde a nota de novo
+    acertos     = case when p_status = 'pendente' then null else c.acertos end,
+    total       = case when p_status = 'pendente' then null else c.total end,
+    nota        = case when p_status = 'pendente' then null else c.nota end,
+    nota_max    = case when p_status = 'pendente' then null else c.nota_max end,
     avaliado_em = case when p_status = 'pendente' then null else now() end,
     cargo_dado  = case when p_status = 'aprovado' then cargo_dado else false end
   where user_id = p_user;
@@ -502,9 +510,14 @@ begin
     ns := t.notas_disc || jsonb_build_object(p_pergunta::text, v);
   end if;
   select * into c from qz_contar(t.respostas, ns);
+  -- enquanto a prova está para corrigir, a nota fica só com o admin
+  -- (o painel calcula na hora); ela é gravada na correção
   update qz_tentativas set
     notas_disc = ns,
-    acertos = c.acertos, total = c.total, nota = c.nota, nota_max = c.nota_max
+    acertos  = case when status = 'pendente' then null else c.acertos end,
+    total    = case when status = 'pendente' then null else c.total end,
+    nota     = case when status = 'pendente' then null else c.nota end,
+    nota_max = case when status = 'pendente' then null else c.nota_max end
   where user_id = p_user;
   return v;
 end $$;
@@ -568,5 +581,21 @@ begin
   end loop;
 end $$;
 
--- Conferência: deve aparecer "ok"
-select 'ok' as setup;
+-- provas ainda para corrigir não guardam nota (versões antigas gravavam)
+update public.qz_tentativas
+   set acertos = null, total = null, nota = null, nota_max = null
+ where status = 'pendente' and (nota is not null or acertos is not null);
+
+-- ---------------------------------------------------------------------
+--  Conferência (igual aos outros sites): o certo é
+--  admins = 1, tabelas_com_rls = 5, pastas_publicas = 2, funcoes_abertas = 0
+-- ---------------------------------------------------------------------
+select
+  (select count(*) from public.admins) as admins,
+  (select count(*) from pg_tables
+    where schemaname = 'public' and tablename like 'qz\_%' and rowsecurity) as tabelas_com_rls,
+  (select count(*) from storage.buckets where id in ('qz-imagens', 'qz-videos') and public) as pastas_publicas,
+  (select count(*) from information_schema.routine_privileges
+    where routine_schema = 'public' and routine_name like 'qz\_%' and grantee in ('anon', 'PUBLIC')) as funcoes_abertas,
+  (select count(*) from public.qz_perguntas) as perguntas,
+  (select count(*) from public.qz_tentativas) as provas_entregues;

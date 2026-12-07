@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207d";
+const VERSAO = "20261207e";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -136,6 +136,7 @@ function aviso(msg, erro) {
 // Janela de confirmação bonita. Devolve true (confirmou) ou false.
 function pergunta(titulo, texto, { ok = "Confirmar", perigo = false, icone = "📝" } = {}) {
   const d = $("#janela-pergunta");
+  if (d.open) return Promise.resolve(false); // clique duplo não abre outra por cima
   $("#pergunta-titulo").textContent = titulo;
   $("#pergunta-texto").textContent = texto || "";
   $("#pergunta-icone").textContent = icone;
@@ -501,9 +502,17 @@ async function salvarPerfil() {
     atualizado_em: new Date().toISOString(),
   };
   perfis[u.id] = p;
+  // F5 não regrava o perfil: só quando o nick/foto mudou ou a cada 6 h
+  const chave = "qz-perfil-" + u.id;
+  const marca = `${p.nick}|${p.avatar || ""}`;
+  try {
+    const salvo = JSON.parse(lerLocal(chave) || "null");
+    if (salvo && salvo.marca === marca && Date.now() - salvo.em < 6 * 3600_000) return;
+  } catch {}
   // o banco troca nick e foto pelos dados reais do Discord
   const { error } = await sb.from("perfis").upsert(p);
   if (error) console.error(error);
+  else gravarLocal(chave, JSON.stringify({ marca, em: Date.now() }));
 }
 
 async function verificarAdmin() {
@@ -611,6 +620,7 @@ function validarProva(r) {
 }
 
 async function entregar() {
+  if (ocupado) return;
   const r = lerRascunho();
   const falta = validarProva(r);
   if (falta) {
@@ -2148,6 +2158,7 @@ function campoNota(t, q) {
   inp.dataset.foco = `nota-${t.user_id}-${q.id}`;
   const atual = (t.notas_disc || {})[q.id];
   inp.value = typeof atual === "number" ? Number(atual).toFixed(1) : "";
+  let salvo = typeof atual === "number" ? atual : null;
   const salvar = async () => {
     const txt = String(inp.value).replace(",", ".").trim();
     const valor = txt === "" ? null : Math.round(Number(txt) * 10) / 10;
@@ -2156,15 +2167,26 @@ function campoNota(t, q) {
       inp.value = typeof atual === "number" ? Number(atual).toFixed(1) : "";
       return;
     }
-    if (valor === (typeof atual === "number" ? atual : null)) return;
+    if (valor === salvo) return;
+    salvo = valor; // evita salvar o mesmo valor duas vezes (tempo + saída do campo)
     const r = await chamar("qz_dar_nota", { p_user: t.user_id, p_pergunta: q.id, p_valor: valor });
+    if (!r) salvo = typeof atual === "number" ? atual : null;
     if (r) {
-      som("salvar");
+      // sem som aqui: as setinhas mudam a nota de 0,1 em 0,1
       toast(valor === null ? "Nota tirada." : `Nota ${num(valor)} salva.`);
       await carregar();
     }
   };
-  inp.onchange = salvar;
+  // salva só quando você para de mexer (~0,8 s) ou sai do campo
+  let espera;
+  inp.oninput = () => {
+    clearTimeout(espera);
+    espera = setTimeout(salvar, 800);
+  };
+  inp.onblur = () => {
+    clearTimeout(espera);
+    salvar();
+  };
   inp.onkeydown = (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
@@ -2291,18 +2313,48 @@ window.addEventListener("hashchange", () => {
 });
 
 // ---------------------------------------------------------------------
+//  Tempo real: mudou a configuração, uma pergunta ou alguma prova.
+//  Só o admin escuta o "fazendo agora" (os sinais de progresso são
+//  frequentes; ninguém mais precisa deles).
+// ---------------------------------------------------------------------
+let canal = null;
+let canalAdmin = null;
+function ligarTempoReal() {
+  if (canal && canalAdmin === souAdmin) return;
+  if (canal) sb.removeChannel(canal);
+  canalAdmin = souAdmin;
+  canal = sb
+    .channel("prova-diex")
+    .on("postgres_changes", { event: "*", schema: "public", table: "qz_config" }, agendarRecarga)
+    .on("postgres_changes", { event: "*", schema: "public", table: "qz_perguntas" }, agendarRecarga)
+    .on("postgres_changes", { event: "*", schema: "public", table: "qz_tentativas" }, agendarRecarga);
+  if (souAdmin) canal.on("postgres_changes", { event: "*", schema: "public", table: "qz_fazendo" }, agendarFazendo);
+  canal.subscribe();
+}
+
+// ---------------------------------------------------------------------
 //  Versão nova do site: avisa e atualiza
 // ---------------------------------------------------------------------
+let versaoNova = null;
 async function conferirAtualizacao() {
+  if (versaoNova) return;
   try {
     const r = await fetch("versao.json?t=" + Date.now(), { cache: "no-store" });
-    const v = (await r.json()).versao;
-    if (!v || v === VERSAO || document.querySelector(".aviso-versao")) return;
-    if (document.hidden) return location.reload();
+    if (!r.ok) return;
+    const { versao } = await r.json();
+    if (!versao || versao === VERSAO) return;
+    versaoNova = String(versao).replace(/[^0-9a-z]/gi, "");
+    if (document.hidden) return atualizarAgora();
     const a = el("div", "aviso-versao");
-    a.append(el("span", null, "Saiu uma versão nova do site."), botao("Atualizar", "primario", () => location.reload()));
+    a.setAttribute("role", "status");
+    a.append(el("span", null, "✨ Saiu uma versão nova do site."), botao("Atualizar", "primario", atualizarAgora));
     document.body.append(a);
   } catch {}
+}
+// o ?v= novo faz o navegador buscar a página nova, sem usar a guardada
+// (o rascunho da prova fica salvo no navegador, nada se perde)
+function atualizarAgora() {
+  location.replace(`${location.pathname}?v=${versaoNova}${location.hash}`);
 }
 
 // ---------------------------------------------------------------------
@@ -2374,17 +2426,12 @@ async function conferirAtualizacao() {
     edSujo = false;
     await Promise.all([s ? salvarPerfil() : null, verificarAdmin()]);
     if (location.hash.startsWith("#/admin") && !souAdmin) location.hash = "#/";
+    ligarTempoReal();
     await carregar();
     render(true);
   });
 
-  // tempo real: mudou a configuração, uma pergunta ou alguma prova
-  sb.channel("prova-diex")
-    .on("postgres_changes", { event: "*", schema: "public", table: "qz_config" }, agendarRecarga)
-    .on("postgres_changes", { event: "*", schema: "public", table: "qz_perguntas" }, agendarRecarga)
-    .on("postgres_changes", { event: "*", schema: "public", table: "qz_tentativas" }, agendarRecarga)
-    .on("postgres_changes", { event: "*", schema: "public", table: "qz_fazendo" }, agendarFazendo)
-    .subscribe();
+  ligarTempoReal();
 
   // quem está fazendo: a pessoa avisa em qual pergunta está e manda sinal a cada ~25 s
   document.addEventListener("focusin", marcarPerguntaAtual);
@@ -2392,6 +2439,13 @@ async function conferirAtualizacao() {
   setInterval(() => enviarProgresso(), 25_000);
   // no painel do admin: atualiza o "há X min" e tira quem saiu
   setInterval(() => souAdmin && rotaAtual() === "admin" && atualizarAoVivo(), 15_000);
+  // se o tempo real cair, o painel ainda se atualiza sozinho a cada minuto
+  setInterval(() => {
+    if (souAdmin && !document.hidden && !edSujo) {
+      carregar();
+      recarregarFazendo();
+    }
+  }, 60_000);
   // ao voltar para a aba, confere de novo (caso o tempo real tenha caído)
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {

@@ -11,3 +11,9 @@ Usa o mesmo projeto do Supabase do [Amigo Oculto](https://github.com/LucasCardos
    `select vault.create_secret('LINK_DO_WEBHOOK', 'qz_discord_webhook');`
 3. Authentication → URL Configuration → Redirect URLs: adicione `https://lucascardosoex.github.io/questionario-diex/`.
 4. Settings → Pages do repositório: publicar a branch `main`.
+
+## Conferir a segurança
+
+`verificacao-seguranca.sql` só lê, não muda nada (mesmo esquema do DiEx Awards). Rode bloco por bloco no SQL Editor; cada bloco diz qual é o resultado certo.
+
+Se um dia o banco mudar de projeto (unificação), troque o endereço do Supabase em `js/config.js` e na linha `Content-Security-Policy` do `index.html`.
