@@ -71,7 +71,7 @@ function salvarRascunho(r) {
 // ---------------------------------------------------------------------
 const audios = {};
 const VOLUME = 0.28;
-const AJUSTE = { confirmar: 1.28, salvar: 1.24, cancelar: 0.53, hover: 0.3, zerou: 1.3, desistiu: 3.07, revelar: 1.92, hl3: 0.55, fase: 1.08, tambor: 1.3 };
+const AJUSTE = { confirmar: 1.28, salvar: 1.24, cancelar: 0.53, hover: 0.3, zerou: 1.3, desistiu: 3.07, hl3: 0.55, fase: 1.08 };
 function som(nome) {
   try {
     let a = audios[nome];
