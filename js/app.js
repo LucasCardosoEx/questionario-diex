@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206b";
+const VERSAO = "20261206c";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -313,7 +313,24 @@ async function prepararImagem(arquivo, [maxW, maxH]) {
   }
   for (const q of [0.7, 0.58, 0.45]) {
     if (!blob || blob.size <= 350_000) break;
-    blob = await gerar(tipo, q);
+    const menor = await gerar(tipo, q);
+    if (menor && menor.size < blob.size) blob = menor;
+  }
+  // O Firefox grava WEBP sem perda (ignora a qualidade) e o arquivo fica enorme:
+  // nesse caso usa JPG, que respeita a qualidade.
+  if (blob && blob.size > 350_000 && tipo === "image/webp") {
+    const f = document.createElement("canvas");
+    f.width = c.width;
+    f.height = c.height;
+    const fx = f.getContext("2d");
+    fx.fillStyle = "#14141f";
+    fx.fillRect(0, 0, f.width, f.height);
+    fx.drawImage(c, 0, 0);
+    for (const q of [0.82, 0.7, 0.58]) {
+      const jpg = await new Promise((ok) => f.toBlob(ok, "image/jpeg", q));
+      if (jpg && jpg.size < blob.size) blob = jpg;
+      if (blob.size <= 350_000) break;
+    }
   }
   if (!blob) throw new Error("Não deu para processar a imagem.");
   if (blob.size > 1_000_000) throw new Error("A imagem ficou pesada demais mesmo reduzida.");
@@ -327,7 +344,14 @@ async function enviarImagem(arquivo, tamanho) {
   const id = crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
   const caminho = `perguntas/${id}.${ext}`;
   const { error } = await sb.storage.from(PASTA).upload(caminho, blob, { contentType: blob.type, cacheControl: "31536000", upsert: false });
-  if (error) throw new Error(/row-level|policy|Unauthorized/i.test(error.message) ? "Só o admin pode enviar imagens." : error.message);
+  if (error) {
+    console.error("upload", caminho, blob.type, blob.size, error);
+    if (/row-level|policy|Unauthorized/i.test(error.message)) throw new Error("Só o admin pode enviar imagens.");
+    if (/Bucket not found/i.test(error.message)) throw new Error("A pasta de imagens não existe. Rode o setup.sql de novo.");
+    if (/NetworkError|Failed to fetch|Load failed/i.test(error.message))
+      throw new Error(`O envio caiu no meio (imagem de ${Math.round(blob.size / 1024)} KB). Tente de novo.`);
+    throw new Error(error.message);
+  }
   return caminho;
 }
 
