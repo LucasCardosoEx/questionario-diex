@@ -1214,3 +1214,76 @@ button.mini { min-height: 32px; padding: 4px 10px; font-size: 12px; }
 }
 #pergunta-texto { white-space: pre-line; }
 .filtros .boletim { margin-left: auto; border-color: rgba(232, 180, 76, 0.5); }
+
+/* =====================================================================
+   Repaginada: embaixadora no topo, selo, cartões com brilho
+   ===================================================================== */
+body {
+  background:
+    radial-gradient(1100px 520px at 80% -160px, rgba(255, 79, 109, 0.2), transparent 70%),
+    radial-gradient(900px 500px at -10% 25%, rgba(232, 180, 76, 0.09), transparent 70%),
+    radial-gradient(700px 400px at 110% 85%, rgba(155, 123, 255, 0.07), transparent 70%),
+    repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.018) 0 14px, transparent 14px 46px),
+    var(--bg);
+  background-attachment: fixed;
+}
+.marca-icone { width: 42px; height: 42px; border-radius: 11px; box-shadow: 0 0 0 2px rgba(232, 180, 76, 0.35), 0 6px 16px rgba(0, 0, 0, 0.45); }
+.rodape .marca-icone { width: 30px; height: 30px; border-radius: 8px; margin-right: 4px; box-shadow: none; }
+
+.f-cartao {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 140px), var(--surface);
+  border-radius: 16px;
+}
+.f-perg::before { border-radius: 16px 0 0 16px; }
+
+/* cartão do título: texto à esquerda, embaixadora à direita */
+.f-topo {
+  min-height: 290px;
+  padding-right: min(36%, 290px);
+  background:
+    radial-gradient(420px 300px at 92% 70%, rgba(255, 79, 109, 0.22), transparent 70%),
+    radial-gradient(300px 200px at 100% 0%, rgba(232, 180, 76, 0.12), transparent 70%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 140px),
+    var(--surface);
+  border-color: rgba(232, 180, 76, 0.35);
+}
+.f-embaixadora {
+  position: absolute;
+  right: 4px;
+  bottom: 0;
+  height: min(100%, 300px);
+  width: auto;
+  max-width: 44%;
+  object-fit: contain;
+  object-position: right bottom;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.55));
+}
+.f-topo > :not(.f-embaixadora):not(.f-selo) { position: relative; z-index: 1; }
+.f-selo {
+  position: absolute;
+  top: 26px;
+  right: 18px;
+  z-index: 2;
+  padding: 3px 10px;
+  border: 2px solid var(--ouro);
+  border-radius: 8px;
+  color: var(--ouro);
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transform: rotate(8deg);
+  background: rgba(12, 12, 19, 0.72);
+}
+@media (max-width: 640px) {
+  .f-topo { min-height: 0; padding-right: 16px; padding-bottom: 18px; }
+  .f-embaixadora { position: relative; display: block; height: 190px; max-width: none; margin: -6px auto 12px; right: auto; border-bottom: 1px solid rgba(232, 180, 76, 0.35); }
+  .f-selo { top: 20px; right: 12px; font-size: 12px; }
+}
+
+/* número da pergunta como selinho */
+.f-num { color: var(--ouro); }
+.f-perg:focus-within { box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35); }

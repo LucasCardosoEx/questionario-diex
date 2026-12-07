@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207i";
+const VERSAO = "20261207j";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -991,6 +991,17 @@ function renderConta() {
 // ---------------------------------------------------------------------
 function cartaoTopo(comMeta) {
   const c = el("section", "f-cartao f-topo");
+  // a embaixadora do DiEx de olho em quem faz a prova
+  const emb = el("img", "f-embaixadora");
+  emb.src = "img/embaixadora.webp";
+  emb.alt = "";
+  emb.width = 351;
+  emb.height = 420;
+  emb.decoding = "async";
+  c.append(emb);
+  const selo = el("span", "f-selo", "Oficial*");
+  selo.setAttribute("aria-hidden", "true");
+  c.append(selo);
   c.append(el("p", "eyebrow", "Questionário oficial*"), el("h1", null, config.titulo));
   if (config.descricao) c.append(el("p", "f-desc", config.descricao));
   const cargo = el("div", "f-cargo");
