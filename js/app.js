@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207g";
+const VERSAO = "20261207h";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -71,14 +71,26 @@ function salvarRascunho(r) {
 const audios = {};
 const VOLUME = 0.28;
 const AJUSTE = { confirmar: 1.28, salvar: 1.24, cancelar: 0.53, hover: 0.3, zerou: 1.3, desistiu: 3.07, hl3: 0.55, fase: 1.08 };
-function som(nome) {
+// esperarToque: se o navegador bloquear (a pessoa ainda não tocou na página),
+// o som toca no primeiro clique/tecla em vez de se perder
+function som(nome, esperarToque = false) {
   try {
     let a = audios[nome];
     if (!a) a = audios[nome] = new Audio(`songs/${nome}.mp3`);
     a.currentTime = 0;
     a.volume = Math.min(1, VOLUME * (AJUSTE[nome] || 1));
     const p = a.play();
-    if (p) p.catch(() => {});
+    if (p)
+      p.catch((e) => {
+        if (!esperarToque || !e || e.name !== "NotAllowedError") return;
+        const tocar = () => {
+          document.removeEventListener("pointerdown", tocar, true);
+          document.removeEventListener("keydown", tocar, true);
+          som(nome);
+        };
+        document.addEventListener("pointerdown", tocar, true);
+        document.addEventListener("keydown", tocar, true);
+      });
   } catch {}
 }
 
@@ -1234,6 +1246,7 @@ function cartaoPergunta(q, i, r) {
       inp.onclick = () => {
         const atual = lerRascunho();
         if (atual[q.id] !== idx) return;
+        som("cancelar");
         inp.checked = false;
         delete atual[q.id];
         salvarRascunho(atual);
@@ -1247,6 +1260,7 @@ function cartaoPergunta(q, i, r) {
     let limpar = null;
     if (!q.obrigatoria) {
       limpar = botao("Limpar seleção", "link", () => {
+        som("cancelar");
         const atual = lerRascunho();
         delete atual[q.id];
         salvarRascunho(atual);
@@ -1309,9 +1323,9 @@ function cartaoResultado() {
     gravarLocal(chave, marca);
     setTimeout(() => {
       if (t.status === "aprovado") {
-        som("zerou");
+        som("zerou", true);
         confete();
-      } else if (t.status === "reprovado") som("desistiu");
+      } else if (t.status === "reprovado") som("desistiu", true);
     }, 300);
   }
   const placar =
