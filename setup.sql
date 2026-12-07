@@ -68,6 +68,7 @@ create index if not exists qz_perguntas_ordem on public.qz_perguntas (ordem);
 alter table public.qz_perguntas add column if not exists imagem     text;
 alter table public.qz_perguntas add column if not exists opcoes_img jsonb not null default '[]'::jsonb;
 alter table public.qz_perguntas add column if not exists pontos     numeric(3,1) not null default 1.0;
+alter table public.qz_perguntas add column if not exists video      text;
 -- diz se a questão conta ponto (tem gabarito) sem revelar qual é a certa
 alter table public.qz_perguntas add column if not exists vale_ponto boolean not null default false;
 -- peso de 0 (não conta) a 99,9
@@ -258,11 +259,20 @@ language sql stable security definer set search_path = public, storage as $$
     and exists (select 1 from storage.objects where bucket_id = 'qz-imagens' and name = p));
 $$;
 
+-- vídeo aceito: videos/<uuid>.mp4 que já está na pasta qz-videos
+create or replace function public.qz_video_ok(p text) returns boolean
+language sql stable security definer set search_path = public, storage as $$
+  select p is null or (
+    p ~ '^videos/[0-9a-f-]{36}\.mp4$'
+    and exists (select 1 from storage.objects where bucket_id = 'qz-videos' and name = p));
+$$;
+
 drop function if exists public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean);
+drop function if exists public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric);
 create or replace function public.qz_salvar_pergunta(
   p_id uuid, p_tipo text, p_enunciado text, p_ajuda text,
   p_opcoes jsonb, p_certa int, p_obrigatoria boolean,
-  p_imagem text, p_opcoes_img jsonb, p_pontos numeric
+  p_imagem text, p_opcoes_img jsonb, p_pontos numeric, p_video text
 ) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare
@@ -279,6 +289,7 @@ begin
   if p_tipo not in ('multipla', 'discursiva') then raise exception 'Tipo de pergunta inválido.'; end if;
   if coalesce(btrim(p_enunciado), '') = '' then raise exception 'Escreva a pergunta.'; end if;
   if not qz_imagem_ok(nullif(p_imagem, '')) then raise exception 'A imagem da pergunta não foi encontrada. Envie de novo.'; end if;
+  if not qz_video_ok(nullif(p_video, '')) then raise exception 'O vídeo da pergunta não foi encontrado. Envie de novo.'; end if;
   pts := round(coalesce(p_pontos, 1), 1);
   if pts < 0 or pts > 99.9 then raise exception 'O peso vai de 0 a 99,9.'; end if;
 
@@ -303,10 +314,10 @@ begin
   end if;
 
   if novo is null then
-    insert into qz_perguntas (ordem, tipo, enunciado, ajuda, opcoes, opcoes_img, imagem, pontos, obrigatoria)
+    insert into qz_perguntas (ordem, tipo, enunciado, ajuda, opcoes, opcoes_img, imagem, video, pontos, obrigatoria)
     values ((select coalesce(max(ordem), 0) + 1 from qz_perguntas), p_tipo,
             left(btrim(p_enunciado), 500), nullif(left(btrim(coalesce(p_ajuda, '')), 300), ''),
-            ops, imgs, nullif(p_imagem, ''), pts, coalesce(p_obrigatoria, true))
+            ops, imgs, nullif(p_imagem, ''), nullif(p_video, ''), pts, coalesce(p_obrigatoria, true))
     returning id into novo;
   else
     update qz_perguntas set
@@ -316,6 +327,7 @@ begin
       opcoes = ops,
       opcoes_img = imgs,
       imagem = nullif(p_imagem, ''),
+      video = nullif(p_video, ''),
       pontos = pts,
       obrigatoria = coalesce(p_obrigatoria, true)
     where id = novo;
@@ -354,6 +366,25 @@ create policy "qz imagens ve" on storage.objects for select to authenticated
   using (bucket_id = 'qz-imagens' and public.eh_admin());
 create policy "qz imagens apaga" on storage.objects for delete to authenticated
   using (bucket_id = 'qz-imagens' and public.eh_admin());
+
+-- Pasta dos vídeos (MP4). O site recomprime antes de enviar; limite de 25 MB.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('qz-videos', 'qz-videos', true, 26214400, array['video/mp4'])
+on conflict (id) do update set
+  public = true,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "qz videos envia" on storage.objects;
+drop policy if exists "qz videos ve"    on storage.objects;
+drop policy if exists "qz videos apaga" on storage.objects;
+create policy "qz videos envia" on storage.objects for insert to authenticated
+  with check (bucket_id = 'qz-videos' and public.eh_admin()
+              and name ~ '^videos/[0-9a-f-]{36}\.mp4$');
+create policy "qz videos ve" on storage.objects for select to authenticated
+  using (bucket_id = 'qz-videos' and public.eh_admin());
+create policy "qz videos apaga" on storage.objects for delete to authenticated
+  using (bucket_id = 'qz-videos' and public.eh_admin());
 
 create or replace function public.qz_apagar_pergunta(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
@@ -465,10 +496,11 @@ end $$;
 revoke all on function public.qz_contar(jsonb, jsonb) from public, anon, authenticated;
 revoke all on function public.qz_dar_nota(uuid, uuid, numeric) from public, anon;
 revoke all on function public.qz_imagem_ok(text) from public, anon, authenticated;
+revoke all on function public.qz_video_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_enviar(jsonb) from public, anon;
 revoke all on function public.qz_minha_correcao() from public, anon;
 revoke all on function public.qz_salvar_config(text, text, text, boolean) from public, anon;
-revoke all on function public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric) from public, anon;
+revoke all on function public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric, text) from public, anon;
 revoke all on function public.qz_apagar_pergunta(uuid) from public, anon;
 revoke all on function public.qz_mover_pergunta(uuid, int) from public, anon;
 revoke all on function public.qz_avaliar(uuid, text, text) from public, anon;
@@ -478,7 +510,7 @@ grant execute on function
   public.qz_enviar(jsonb),
   public.qz_minha_correcao(),
   public.qz_salvar_config(text, text, text, boolean),
-  public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric),
+  public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric, text),
   public.qz_apagar_pergunta(uuid),
   public.qz_mover_pergunta(uuid, int),
   public.qz_avaliar(uuid, text, text),

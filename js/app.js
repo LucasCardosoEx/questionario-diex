@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206h";
+const VERSAO = "20261207a";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -368,13 +368,100 @@ async function enviarImagem(arquivo, tamanho) {
   return caminho;
 }
 
-// apaga imagens que não são mais usadas (sem travar nada se falhar)
+// apaga imagens e vídeos que não são mais usados (sem travar nada se falhar)
 function apagarImagens(caminhos) {
   const lista = [...new Set(caminhos.filter(Boolean))];
-  if (lista.length) sb.storage.from(PASTA).remove(lista).catch(() => {});
+  const videos = lista.filter((c) => c.startsWith("videos/"));
+  const imgs = lista.filter((c) => !c.startsWith("videos/"));
+  if (imgs.length) sb.storage.from(PASTA).remove(imgs).catch(() => {});
+  if (videos.length) sb.storage.from(PASTA_VIDEO).remove(videos).catch(() => {});
 }
+// todos os arquivos de uma pergunta (imagens e vídeo)
 function imagensDe(q) {
-  return [q.imagem, ...(q.opcoes_img || [])].filter(Boolean);
+  return [q.imagem, q.video, ...(q.opcoes_img || [])].filter(Boolean);
+}
+
+// ---------------------------------------------------------------------
+//  Vídeo do enunciado (MP4, pasta pública qz-videos)
+// ---------------------------------------------------------------------
+const PASTA_VIDEO = "qz-videos";
+const VIDEO_MAX_MB = 25;
+
+function urlVideo(caminho) {
+  return caminho ? `${CFG.supabaseUrl}/storage/v1/object/public/${PASTA_VIDEO}/${caminho}` : null;
+}
+
+function videoEl(caminho) {
+  const v = el("video", "f-video");
+  v.src = urlVideo(caminho);
+  v.controls = true;
+  v.preload = "metadata"; // só baixa o vídeo quando a pessoa der play
+  v.playsInline = true;
+  return v;
+}
+
+// Recomprime no próprio navegador: no máximo 1280×720, H.264 a ~1,2 Mbps, até 30 fps.
+// O áudio é copiado como está. Se o navegador não conseguir, ou se não ficar
+// menor, usa o arquivo original.
+async function comprimirVideo(arquivo, aoProgresso) {
+  let mb;
+  try {
+    mb = await import(new URL("js/vendor/mediabunny.min.mjs?v=1.66.5", location.href).href);
+  } catch (e) {
+    console.warn("sem compressor de vídeo", e);
+    return arquivo;
+  }
+  try {
+    const input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(arquivo) });
+    const vt = await input.getPrimaryVideoTrack();
+    if (!vt) throw new Error("Esse arquivo não tem vídeo.");
+    const w = vt.displayWidth,
+      h = vt.displayHeight;
+    const k = Math.min(1, (w >= h ? 1280 : 720) / w, (w >= h ? 720 : 1280) / h);
+    // H.264 pede lados pares
+    const par = (n) => Math.max(2, Math.round(n / 2) * 2);
+    const output = new mb.Output({
+      format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }),
+      target: new mb.BufferTarget(),
+    });
+    const conv = await mb.Conversion.init({
+      input,
+      output,
+      video: { width: par(w * k), height: par(h * k), fit: "contain", codec: "avc", bitrate: 1_200_000, frameRate: 30 },
+      showWarnings: false,
+    });
+    if (!conv.isValid) {
+      console.warn("compressão indisponível neste navegador", conv.discardedTracks);
+      return arquivo;
+    }
+    conv.onProgress = (p) => aoProgresso && aoProgresso(p);
+    await conv.execute();
+    const blob = new Blob([output.target.buffer], { type: "video/mp4" });
+    return blob.size < arquivo.size ? blob : arquivo;
+  } catch (e) {
+    if (/não tem vídeo/.test(e.message)) throw e;
+    console.warn("falhou a compressão, vai o original", e);
+    return arquivo;
+  }
+}
+
+async function enviarVideo(arquivo, aoProgresso) {
+  if (!/^video\/mp4$/.test(arquivo.type) && !/\.mp4$/i.test(arquivo.name)) throw new Error("Use um vídeo MP4.");
+  if (arquivo.size > 200 * 1024 * 1024) throw new Error("Vídeo grande demais (máximo 200 MB antes de comprimir).");
+  const blob = await comprimirVideo(arquivo, aoProgresso);
+  if (blob.size > VIDEO_MAX_MB * 1024 * 1024)
+    throw new Error(`Mesmo comprimido, o vídeo ficou com ${Math.round(blob.size / 1048576)} MB (máximo ${VIDEO_MAX_MB} MB). Corte um trecho menor.`);
+  const id = crypto.randomUUID();
+  const caminho = `videos/${id}.mp4`;
+  const bytes = await blob.arrayBuffer();
+  const { error } = await sb.storage.from(PASTA_VIDEO).upload(caminho, bytes, { contentType: "video/mp4", cacheControl: "31536000", upsert: false });
+  if (error) {
+    console.error("upload vídeo", blob.size, error);
+    if (/row-level|policy|Unauthorized/i.test(error.message)) throw new Error("Só o admin pode enviar vídeos.");
+    if (/Bucket not found/i.test(error.message)) throw new Error("A pasta de vídeos não existe. Rode o setup.sql de novo.");
+    throw new Error(error.message);
+  }
+  return { caminho, antes: arquivo.size, depois: blob.size };
 }
 
 // ---------------------------------------------------------------------
@@ -453,7 +540,7 @@ async function carregarTudo() {
   const [c, q, m] = await Promise.all([
     sb.from("qz_config").select("titulo,descricao,cargo,aberto").eq("id", 1).maybeSingle(),
     session
-      ? sb.from("qz_perguntas").select("id,ordem,tipo,enunciado,ajuda,opcoes,opcoes_img,imagem,pontos,vale_ponto,obrigatoria").order("ordem").order("criada_em")
+      ? sb.from("qz_perguntas").select("id,ordem,tipo,enunciado,ajuda,opcoes,opcoes_img,imagem,video,pontos,vale_ponto,obrigatoria").order("ordem").order("criada_em")
       : nada,
     session ? sb.from("qz_tentativas").select("*").eq("user_id", meuId()).maybeSingle() : nada,
   ]);
@@ -612,6 +699,7 @@ function abrirEditor(q) {
       opcoes: multipla ? [...q.opcoes] : ["", ""],
       opcoes_img: multipla ? q.opcoes.map((_, i) => (q.opcoes_img || [])[i] || null) : [null, null],
       imagem: q ? q.imagem || null : null,
+      video: q ? q.video || null : null,
       pontos: q ? Number(q.pontos) : 1,
       certa: q && gabarito.has(q.id) ? gabarito.get(q.id) : null,
       obrigatoria: q ? q.obrigatoria : true,
@@ -689,13 +777,14 @@ async function salvarEditor() {
       p_imagem: e.imagem,
       p_opcoes_img: e.tipo === "multipla" ? imgs : [],
       p_pontos: pontos,
+      p_video: e.video,
     },
     "Pergunta salva.",
   );
   if (r) {
     som("salvar");
     // o que saiu da pergunta (trocado ou removido) é apagado da pasta
-    const ficam = new Set([e.imagem, ...(e.tipo === "multipla" ? imgs : [])].filter(Boolean));
+    const ficam = new Set([e.imagem, e.video, ...(e.tipo === "multipla" ? imgs : [])].filter(Boolean));
     apagarSeSobrando([...e.originais, ...e.enviadas].filter((c) => !ficam.has(c)), e.id);
     editando = null;
     rascEd = null;
@@ -717,7 +806,8 @@ async function duplicarPergunta(q) {
       p_obrigatoria: q.obrigatoria,
       p_imagem: q.imagem || null,
       p_opcoes_img: q.tipo === "multipla" ? q.opcoes.map((_, i) => (q.opcoes_img || [])[i] || null) : [],
-      p_pontos: Number(q.pontos) || 1,
+      p_pontos: Number(q.pontos) || 0,
+      p_video: q.video || null,
     },
     "Pergunta duplicada (foi para o fim).",
   );
@@ -991,6 +1081,7 @@ function cartaoPergunta(q, i, r) {
   c.append(h);
   if (q.ajuda) c.append(el("p", "f-ajuda", q.ajuda));
   if (q.imagem) c.append(imagem(q.imagem, "f-img", "Imagem da pergunta"));
+  if (q.video) c.append(videoEl(q.video));
 
   const marcar = (respondida) => {
     c.classList.toggle("respondida", respondida);
@@ -1160,6 +1251,7 @@ function revisao() {
     const c = el("section", "f-cartao f-perg");
     c.append(topoPergunta(q, `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
     if (q.imagem) c.append(imagem(q.imagem, "f-img", "Imagem da pergunta"));
+    if (q.video) c.append(videoEl(q.video));
     if (q.tipo === "multipla") {
       const certa = correcao && correcao.has(q.id) ? correcao.get(q.id) : null;
       const mine = resp[q.id];
@@ -1299,6 +1391,7 @@ function edCompacto(q, i) {
   const tags = el("div", "ed-tags");
   tags.append(el("span", "pill", q.tipo === "multipla" ? "◉ Múltipla escolha" : "¶ Discursiva"));
   tags.append(Number(q.pontos) > 0 ? el("span", "pill cargo", pontosTxt(q.pontos)) : el("span", "pill", "Não conta ponto"));
+  if (q.video) tags.append(el("span", "pill", "🎬 Vídeo"));
   if (q.tipo === "multipla" && !gabarito.has(q.id)) tags.append(el("span", "pill falta-cargo", "Sem gabarito"));
   if (!q.obrigatoria) tags.append(el("span", "pill", "Opcional"));
   txt.append(tags);
@@ -1361,6 +1454,38 @@ function escolherImagem(tamanho, aoEnviar) {
   inp.click();
 }
 
+// escolhe um MP4, comprime, envia e coloca na pergunta em edição
+function escolherVideo(e, redesenha) {
+  const inp = el("input");
+  inp.type = "file";
+  inp.accept = "video/mp4,.mp4";
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0];
+    if (!f || ocupado) return;
+    ocupado = true;
+    document.body.classList.add("ocupado");
+    toast("Preparando o vídeo…");
+    try {
+      const r = await enviarVideo(f, (p) => toast(`Comprimindo o vídeo… ${Math.round(p * 100)}%`));
+      if (rascEd) rascEd.enviadas.push(r.caminho);
+      const mbs = (n) => (n / 1048576).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+      toast(r.depois < r.antes ? `Vídeo pronto 🎬 ${mbs(r.antes)} MB → ${mbs(r.depois)} MB` : `Vídeo pronto 🎬 (${mbs(r.depois)} MB, já estava leve)`);
+      if (rascEd === e) {
+        e.video = r.caminho;
+        edSujo = true;
+        redesenha();
+      }
+    } catch (err) {
+      console.error(err);
+      toast(err.message || "Não deu para enviar o vídeo.", true);
+    } finally {
+      ocupado = false;
+      document.body.classList.remove("ocupado");
+    }
+  };
+  inp.click();
+}
+
 function edEditor() {
   const e = rascEd;
   const c = el("section", "f-cartao ed editando");
@@ -1415,7 +1540,10 @@ function edEditor() {
   );
   btImg.title = e.imagem ? "Trocar a imagem da pergunta" : "Colocar imagem na pergunta";
   btImg.setAttribute("aria-label", btImg.title);
-  linha.append(en, btImg, tipo);
+  const btVid = botao("🎬", "ghost icone-btn grande-img", () => escolherVideo(e, redesenha));
+  btVid.title = e.video ? "Trocar o vídeo da pergunta" : "Colocar vídeo MP4 na pergunta";
+  btVid.setAttribute("aria-label", btVid.title);
+  linha.append(en, btImg, btVid, tipo);
   c.append(linha);
 
   const aj = el("input", "ed-ajuda");
@@ -1438,6 +1566,20 @@ function edEditor() {
     });
     x.title = "Tirar a imagem";
     x.setAttribute("aria-label", "Tirar a imagem da pergunta");
+    box.append(x);
+    c.append(box);
+  }
+
+  if (e.video) {
+    const box = el("div", "ed-img");
+    box.append(videoEl(e.video));
+    const x = botao("×", "tirar-img", () => {
+      e.video = null;
+      sujo();
+      redesenha();
+    });
+    x.title = "Tirar o vídeo";
+    x.setAttribute("aria-label", "Tirar o vídeo da pergunta");
     box.append(x);
     c.append(box);
   }

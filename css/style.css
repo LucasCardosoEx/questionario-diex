@@ -1112,3 +1112,13 @@ button.mini { min-height: 32px; padding: 4px 10px; font-size: 12px; }
 .rp-total b { font-family: var(--body); font-weight: 700; font-size: 28px; color: var(--ouro); line-height: 1; }
 .rp-det { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
 .rp-alerta { color: #ffb3c0; font-weight: 600; }
+.f-video {
+  display: block;
+  width: 100%;
+  max-height: min(460px, 65vh);
+  margin: 14px auto 0;
+  border-radius: 10px;
+  background: #000;
+  border: 1px solid var(--line);
+}
+.ed-img .f-video { max-height: 260px; width: auto; max-width: 100%; }
