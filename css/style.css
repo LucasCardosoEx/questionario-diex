@@ -1041,11 +1041,15 @@ img.quebrada { min-height: 60px; min-width: 120px; opacity: 0.4; }
 
 /* alternativas */
 .op-linha { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
-.op-txt { min-width: 0; overflow-wrap: anywhere; }
+.op-txt { min-width: 0; overflow-wrap: break-word; }
+/* alternativas com imagem: cartões do mesmo tamanho, centralizados */
 .opcoes.com-img {
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
 }
+.opcoes.com-img .opcao { flex: 0 1 190px; min-width: 140px; }
 .opcoes.com-img .opcao {
   flex-direction: column;
   align-items: stretch;
@@ -1068,7 +1072,8 @@ img.quebrada { min-height: 60px; min-width: 120px; opacity: 0.4; }
   border-radius: 8px;
   background: var(--bg);
 }
-.opcoes.com-img .marca-resp { margin-left: auto; }
+.opcoes.com-img .op-linha { flex-wrap: wrap; row-gap: 4px; }
+.opcoes.com-img .marca-resp { margin-left: 0; flex-basis: 100%; }
 
 /* editor */
 .grande-img { min-height: 46px !important; width: 46px !important; font-size: 18px !important; }
@@ -1122,3 +1127,88 @@ button.mini { min-height: 32px; padding: 4px 10px; font-size: 12px; }
   border: 1px solid var(--line);
 }
 .ed-img .f-video { max-height: 260px; width: auto; max-width: 100%; }
+
+/* =====================================================================
+   Fazendo agora (painel do admin)
+   ===================================================================== */
+.ao-vivo {
+  margin-bottom: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(61, 220, 132, 0.45);
+  background: linear-gradient(135deg, rgba(61, 220, 132, 0.1), transparent 70%), var(--surface);
+}
+.av-titulo { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 700; margin-bottom: 10px; }
+.pulso { width: 10px; height: 10px; border-radius: 50%; background: var(--verde); box-shadow: 0 0 0 0 rgba(61, 220, 132, 0.6); animation: pulso 1.6s infinite; }
+@keyframes pulso { 70% { box-shadow: 0 0 0 9px rgba(61, 220, 132, 0); } 100% { box-shadow: 0 0 0 0 rgba(61, 220, 132, 0); } }
+.av-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.av-lista li { display: grid; grid-template-columns: minmax(120px, 200px) minmax(80px, 180px) 1fr; align-items: center; gap: 12px; }
+.av-lista .barra { max-width: none; }
+.av-info { color: var(--muted); font-size: 13px; }
+.av-info b { color: var(--fg); }
+@media (max-width: 640px) {
+  .av-lista li { grid-template-columns: 1fr 1fr; }
+  .av-info { grid-column: 1 / -1; }
+}
+
+/* =====================================================================
+   Lista de respostas e tela de revisão
+   ===================================================================== */
+.resposta-linha {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 14px 18px;
+  text-decoration: none;
+  color: inherit;
+}
+.resposta-linha:hover { border-color: var(--fita); }
+.resposta-linha .pessoa { flex: 1 1 160px; }
+.resposta-linha.pendente { border-left: 4px solid var(--ouro); }
+.resposta-linha.aprovado { border-left: 4px solid var(--verde); }
+.resposta-linha.reprovado { border-left: 4px solid var(--vermelho); }
+.revisar { color: var(--fita); font-weight: 700; font-size: 14px; white-space: nowrap; }
+.resposta-linha .quando { color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+.revisao { max-width: 760px; padding-bottom: 90px; }
+.rev-nav { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.rev-quem { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.rev-quem > div:nth-child(2) { flex: 1; min-width: 0; }
+.rev-quem h1 { font-family: var(--display); font-weight: 800; font-size: 34px; overflow-wrap: anywhere; margin-bottom: 8px; }
+.rev-nota { display: grid; justify-items: center; padding: 10px 18px; border-radius: 14px; border: 1px solid rgba(232, 180, 76, 0.5); background: rgba(232, 180, 76, 0.1); }
+.rev-nota span { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.rev-nota b { font-size: 34px; line-height: 1.1; color: var(--ouro); }
+.rev-nota small { color: var(--muted); }
+.rev-resumo { margin: 14px 0 0; }
+.disc-destaque { border-color: rgba(232, 180, 76, 0.55); }
+.disc-destaque::before { background: var(--ouro) !important; }
+.resp-texto.grande { font-size: 16px; line-height: 1.6; padding: 14px 16px; }
+.rev-decisao textarea { margin-top: 10px; }
+.rev-decisao .acoes { margin-top: 12px; }
+.rev-barra {
+  position: sticky;
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px 10px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: rgba(20, 20, 31, 0.92);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+}
+.rev-barra-nota { margin-right: auto; color: var(--muted); font-size: 14px; }
+.rev-barra-nota b { color: var(--ouro); font-size: 18px; }
+@media (max-width: 480px) {
+  .rev-barra { flex-wrap: wrap; }
+  .rev-barra-nota { width: 100%; }
+  .rev-barra button { flex: 1; }
+}
+@media (max-width: 480px) {
+  .opcoes.com-img .opcao { flex-basis: 140px; min-width: 120px; }
+}

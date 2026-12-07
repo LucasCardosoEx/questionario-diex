@@ -106,6 +106,21 @@ alter table public.qz_tentativas add column if not exists nota_max numeric(6,1);
 -- nota que o admin deu em cada discursiva: { "<id da pergunta>": 1.5 }
 alter table public.qz_tentativas add column if not exists notas_disc jsonb not null default '{}'::jsonb;
 
+create table if not exists public.qz_fazendo (
+  user_id     uuid primary key references auth.users(id) on delete cascade,
+  respondidas int not null default 0,
+  total       int not null default 0,
+  atual       int,
+  comecou_em  timestamptz not null default now(),
+  visto_em    timestamptz not null default now()
+);
+alter table public.qz_fazendo enable row level security;
+drop policy if exists "fazendo do admin" on public.qz_fazendo;
+create policy "fazendo do admin" on public.qz_fazendo for select to authenticated
+  using (public.eh_admin());
+revoke all on public.qz_fazendo from anon, authenticated;
+grant select on public.qz_fazendo to authenticated;
+
 -- ---------------------------------------------------------------------
 --  Quem lê o quê
 -- ---------------------------------------------------------------------
@@ -216,6 +231,32 @@ begin
 
   if n = 0 then raise exception 'A prova ainda não tem perguntas.'; end if;
   insert into qz_tentativas (user_id, respostas) values (uid, limpo);
+  delete from qz_fazendo where user_id = uid;
+end $$;
+
+-- ---------------------------------------------------------------------
+--  Quem está fazendo a prova agora (só o admin vê)
+--  O site da pessoa avisa o progresso enquanto ela responde.
+-- ---------------------------------------------------------------------
+create or replace function public.qz_estou_fazendo(p_respondidas int, p_total int, p_atual int)
+returns void
+language plpgsql security definer set search_path = public as $$
+declare uid uuid := auth.uid();
+begin
+  if uid is null then return; end if;
+  if not (select aberto from qz_config where id = 1) then return; end if;
+  if exists (select 1 from qz_tentativas where user_id = uid) then return; end if;
+  insert into qz_fazendo (user_id, respondidas, total, atual)
+  values (uid, least(greatest(coalesce(p_respondidas, 0), 0), 500),
+               least(greatest(coalesce(p_total, 0), 0), 500),
+               least(greatest(p_atual, 1), 500))
+  on conflict (user_id) do update set
+    respondidas = excluded.respondidas,
+    total       = excluded.total,
+    atual       = coalesce(excluded.atual, qz_fazendo.atual),
+    visto_em    = now();
+  -- limpa quem largou a prova faz tempo
+  delete from qz_fazendo where visto_em < now() - interval '1 day';
 end $$;
 
 -- Depois da correção, a pessoa vê o gabarito da própria prova
@@ -495,6 +536,7 @@ end $$;
 -- ---------------------------------------------------------------------
 revoke all on function public.qz_contar(jsonb, jsonb) from public, anon, authenticated;
 revoke all on function public.qz_dar_nota(uuid, uuid, numeric) from public, anon;
+revoke all on function public.qz_estou_fazendo(int, int, int) from public, anon;
 revoke all on function public.qz_imagem_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_video_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_enviar(jsonb) from public, anon;
@@ -515,6 +557,7 @@ grant execute on function
   public.qz_mover_pergunta(uuid, int),
   public.qz_avaliar(uuid, text, text),
   public.qz_dar_nota(uuid, uuid, numeric),
+  public.qz_estou_fazendo(int, int, int),
   public.qz_marcar_cargo(uuid, boolean),
   public.qz_liberar(uuid)
 to authenticated;
@@ -525,7 +568,7 @@ to authenticated;
 do $$
 declare t text;
 begin
-  foreach t in array array['qz_config', 'qz_perguntas', 'qz_tentativas'] loop
+  foreach t in array array['qz_config', 'qz_perguntas', 'qz_tentativas', 'qz_fazendo'] loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);
     exception when duplicate_object then null;

@@ -76,6 +76,18 @@ begin
     'icon_url', case when pf.avatar like 'https://cdn.discordapp.com/%' then pf.avatar end)));
 end $$;
 
+-- foto grande da pessoa no aviso (no canto do embed)
+create or replace function qz_bot.com_foto(msg jsonb, p uuid) returns jsonb
+language plpgsql stable security definer set search_path = public, qz_bot as $$
+declare foto text;
+begin
+  select avatar into foto from public.perfis where id = p;
+  if foto is null or foto not like 'https://cdn.discordapp.com/%' then return msg; end if;
+  -- pede a versão de 256 px da foto
+  foto := regexp_replace(foto, '\?.*$', '') || '?size=256';
+  return jsonb_set(msg, '{embeds,0,thumbnail}', jsonb_build_object('url', foto));
+end $$;
+
 -- marca só aquela pessoa (nunca @everyone, mesmo se um nick tiver @)
 create or replace function qz_bot.marcando(msg jsonb, p uuid) returns jsonb
 language plpgsql stable security definer set search_path = public, qz_bot, auth as $$
@@ -172,14 +184,14 @@ begin
                 then E'\n\n💬 ' || new.comentario else '' end;
 
     if new.status = 'aprovado' then
-      perform qz_bot.enviar(qz_bot.marcando(qz_bot.com_autor(qz_bot.embed(
+      perform qz_bot.enviar(qz_bot.marcando(qz_bot.com_foto(qz_bot.com_autor(qz_bot.embed(
         '✅ Passou na prova!',
         format('Ganhou o cargo **%s**. ', cfg.cargo) || qz_bot.sorteia(array[
           'Pode colocar no currículo.',
           'O DiEx tem um novo intelectual.',
           'Estudou? Colou? Nunca saberemos.',
           'Aprovado com louvor (o louvor é imaginário).'
-        ]) || placar || obs, 4054148), new.user_id), new.user_id));
+        ]) || placar || obs, 4054148), new.user_id), new.user_id), new.user_id));
     else
       perform qz_bot.enviar(qz_bot.marcando(qz_bot.com_autor(qz_bot.embed(
         '❌ Reprovou!',

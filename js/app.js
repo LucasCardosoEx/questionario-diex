@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207a";
+const VERSAO = "20261207b";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -23,6 +23,7 @@ let correcao = null; // Map pergunta_id -> índice certo (só depois da correç�
 // só do admin
 let gabarito = new Map(); // pergunta_id -> índice certo
 let tentativas = []; // todas as provas entregues
+let fazendo = []; // quem está fazendo a prova agora (qz_fazendo)
 let abaAdmin = lerLocal("qz-aba-admin") || "perguntas";
 let filtro = "todas";
 let editando = null; // id da pergunta aberta no editor, "nova" ou null
@@ -562,17 +563,20 @@ async function carregarTudo() {
   }
 
   if (souAdmin) {
-    const [g, t, p] = await Promise.all([
+    const [g, t, p, f] = await Promise.all([
       sb.from("qz_gabarito").select("pergunta_id,certa"),
       sb.from("qz_tentativas").select("*").order("enviado_em", { ascending: false }),
       sb.from("perfis").select("id,nick,avatar"),
+      sb.from("qz_fazendo").select("*"),
     ]);
     gabarito = new Map((g.data || []).map((x) => [x.pergunta_id, x.certa]));
     tentativas = t.data || [];
+    fazendo = f.data || [];
     (p.data || []).forEach((x) => (perfis[x.id] = x));
   } else {
     gabarito = new Map();
     tentativas = [];
+    fazendo = [];
   }
   terminouCarga();
   render();
@@ -893,7 +897,13 @@ async function testarWebhook() {
 // ---------------------------------------------------------------------
 function rotaAtual() {
   const r = (location.hash.replace(/^#\/?/, "") || "").split("?")[0];
-  return r === "admin" && souAdmin ? "admin" : "";
+  return (r === "admin" || r.startsWith("admin/")) && souAdmin ? "admin" : "";
+}
+
+// #/admin/revisar/<id da pessoa>
+function revisandoId() {
+  const m = location.hash.match(/^#\/admin\/revisar\/([0-9a-zA-Z-]{4,40})$/);
+  return m && souAdmin ? m[1] : null;
 }
 
 function renderConta() {
@@ -1031,7 +1041,58 @@ function viewProva() {
   return box;
 }
 
+// ---------------------------------------------------------------------
+//  Avisa o admin do progresso de quem está fazendo a prova (só números:
+//  quantas respondeu e em qual pergunta está; as respostas só vão na entrega)
+// ---------------------------------------------------------------------
+let perguntaAtual = null;
+let progTimer = null;
+let ultimoProg = "";
+let ultimoProgEm = 0;
+
+function fazendoAgora() {
+  return !!(session && config && config.aberto && !minha && rotaAtual() === "" && perguntas.length);
+}
+
+function contarRespondidas() {
+  const r = lerRascunho();
+  return perguntas.filter((q) => {
+    const v = r[q.id];
+    return q.tipo === "multipla" ? typeof v === "number" : typeof v === "string" && v.trim();
+  }).length;
+}
+
+function avisarProgresso(espera = 2000) {
+  if (!fazendoAgora()) return;
+  clearTimeout(progTimer);
+  progTimer = setTimeout(enviarProgresso, espera);
+}
+
+async function enviarProgresso(forcar = false) {
+  if (!fazendoAgora() || document.hidden) return;
+  const feitas = contarRespondidas();
+  const chave = `${feitas}/${perguntas.length}/${perguntaAtual}`;
+  // só manda se mudou algo, ou a cada ~25 s para dizer que continua ali
+  if (!forcar && chave === ultimoProg && Date.now() - ultimoProgEm < 24_000) return;
+  ultimoProg = chave;
+  ultimoProgEm = Date.now();
+  const { error } = await sb.rpc("qz_estou_fazendo", { p_respondidas: feitas, p_total: perguntas.length, p_atual: perguntaAtual });
+  if (error) console.warn("progresso", error.message);
+}
+
+// em qual pergunta a pessoa está (a última que ela tocou)
+function marcarPerguntaAtual(e) {
+  const c = e.target && e.target.closest && e.target.closest(".f-perg[data-id]");
+  if (!c) return;
+  const i = perguntas.findIndex((q) => q.id === c.dataset.id);
+  if (i >= 0 && perguntaAtual !== i + 1) {
+    perguntaAtual = i + 1;
+    avisarProgresso(800);
+  }
+}
+
 function atualizarProgresso() {
+  avisarProgresso();
   const r = lerRascunho();
   const feitas = perguntas.filter((q) => {
     const v = r[q.id];
@@ -1296,6 +1357,8 @@ function revisao() {
 //  Painel do admin
 // ---------------------------------------------------------------------
 function viewAdmin() {
+  const rid = revisandoId();
+  if (rid) return viewRevisao(rid);
   const box = el("div", "adm");
   const topo = el("div", "adm-topo");
   const tit = el("div");
@@ -1326,11 +1389,83 @@ function viewAdmin() {
   txt.append(el("span", "hint", config.aberto ? " · a galera consegue responder" : " · só você vê as perguntas"));
   st.append(txt, botao(config.aberto ? "Fechar prova" : "Abrir prova", config.aberto ? "ghost" : "primario", alternarAberto));
   box.append(st);
+  box.append(painelAoVivo());
 
   if (abaAdmin === "respostas") box.append(adminRespostas());
   else if (abaAdmin === "ajustes") box.append(adminAjustes());
   else box.append(adminPerguntas());
   return box;
+}
+
+// ---------------------------------------------------------------------
+//  Fazendo a prova agora (atualiza sozinho, sem redesenhar o resto)
+// ---------------------------------------------------------------------
+const ONLINE_MS = 75_000; // sem sinal por mais que isso = saiu
+
+function tempoAtras(iso) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return "agora";
+  const m = Math.round(s / 60);
+  if (m < 60) return `há ${m} min`;
+  return `há ${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+function painelAoVivo() {
+  const box = el("section", "ao-vivo");
+  box.id = "ao-vivo";
+  const ativos = fazendo
+    .filter((f) => Date.now() - new Date(f.visto_em).getTime() < ONLINE_MS)
+    .sort((a, b) => new Date(a.comecou_em) - new Date(b.comecou_em));
+  if (!ativos.length) {
+    box.hidden = true;
+    return box;
+  }
+  const t = el("h2", "av-titulo");
+  t.append(el("span", "pulso"), document.createTextNode(`Fazendo a prova agora (${ativos.length})`));
+  box.append(t);
+  const ul = el("ul", "av-lista");
+  ativos.forEach((f) => {
+    const li = el("li");
+    const total = f.total || perguntas.length || 1;
+    const pct = Math.round((100 * f.respondidas) / total);
+    const barra = el("div", "barra");
+    const sp = el("span");
+    sp.style.width = pct + "%";
+    barra.append(sp);
+    const info = el("span", "av-info");
+    info.append(
+      el("b", null, `${f.respondidas} de ${total}`),
+      document.createTextNode(` respondidas${f.atual ? ` · na pergunta ${f.atual}` : ""} · começou ${tempoAtras(f.comecou_em)}`),
+    );
+    li.append(pessoa(f.user_id), barra, info);
+    ul.append(li);
+  });
+  box.append(ul);
+  return box;
+}
+
+function atualizarAoVivo() {
+  const atual = $("#ao-vivo");
+  if (atual) atual.replaceWith(painelAoVivo());
+}
+
+async function recarregarFazendo() {
+  if (!souAdmin) return;
+  const { data, error } = await sb.from("qz_fazendo").select("*");
+  if (error) return;
+  // alguém novo (ainda sem perfil carregado): busca o perfil
+  const faltam = (data || []).map((f) => f.user_id).filter((id) => !perfis[id]);
+  if (faltam.length) {
+    const p = await sb.from("perfis").select("id,nick,avatar").in("id", faltam);
+    (p.data || []).forEach((x) => (perfis[x.id] = x));
+  }
+  fazendo = data || [];
+  atualizarAoVivo();
+}
+let recargaFazendo;
+function agendarFazendo() {
+  clearTimeout(recargaFazendo);
+  recargaFazendo = setTimeout(recarregarFazendo, 500);
 }
 
 // soma dos pontos da prova que está sendo montada (igual ao "Total de pontos" do Forms)
@@ -1815,66 +1950,122 @@ function adminRespostas() {
 const ROTULO = { pendente: "Para corrigir", aprovado: "Aprovado", reprovado: "Reprovado" };
 
 function cartaoResposta(t) {
-  const d = el("details", "f-cartao resposta");
-  d.open = abertos.has(t.user_id);
-  d.ontoggle = () => (d.open ? abertos.add(t.user_id) : abertos.delete(t.user_id));
-  const s = el("summary");
+  const d = el("a", "f-cartao resposta-linha " + t.status);
+  d.href = "#/admin/revisar/" + t.user_id;
   const { acertos, total, nota: pts, notaMax, faltaNota } = contar(t.respostas || {}, t.notas_disc || {});
-  s.append(pessoa(t.user_id));
+  d.append(pessoa(t.user_id));
   if (notaMax > 0) {
     const pl = el("span", "placar", `🎯 ${num(pts)}/${num(notaMax)}`);
     pl.title = `Acertou ${acertos} de ${total} nas objetivas`;
-    s.append(pl);
+    d.append(pl);
   }
-  if (faltaNota) s.append(el("span", "pill pendente", `✎ ${faltaNota} sem nota`));
-  s.append(el("span", "pill " + t.status, ROTULO[t.status]));
-  if (t.status === "aprovado") s.append(el("span", "pill " + (t.cargo_dado ? "cargo" : "falta-cargo"), t.cargo_dado ? "🏅 Cargo dado" : "Dar cargo"));
-  s.append(el("span", "quando", dataHora(t.enviado_em)));
-  d.append(s);
+  if (faltaNota) d.append(el("span", "pill pendente", `✎ ${faltaNota} sem nota`));
+  d.append(el("span", "pill " + t.status, ROTULO[t.status]));
+  if (t.status === "aprovado") d.append(el("span", "pill " + (t.cargo_dado ? "cargo" : "falta-cargo"), t.cargo_dado ? "🏅 Cargo dado" : "Dar cargo"));
+  d.append(el("span", "quando", dataHora(t.enviado_em)), el("span", "revisar", t.status === "pendente" ? "Revisar →" : "Ver →"));
+  return d;
+}
 
-  const corpo = el("div", "resposta-corpo");
+// ---------------------------------------------------------------------
+//  Tela de revisão de uma prova: tudo que a pessoa respondeu, com a
+//  correção das objetivas, as discursivas para dar nota e Aprovar/Reprovar
+// ---------------------------------------------------------------------
+function viewRevisao(uid) {
+  const box = el("div", "adm revisao");
+  const voltar = botao("← Voltar para as respostas", "ghost", () => {
+    abaAdmin = "respostas";
+    gravarLocal("qz-aba-admin", "respostas");
+    location.hash = "#/admin";
+  });
+  const t = tentativas.find((x) => x.user_id === uid);
+  if (!t) {
+    box.append(voltar, estado("🫥", "Essa prova não existe mais", "Ela pode ter sido liberada para refazer."));
+    return box;
+  }
+  const { acertos, total, nota: pts, notaMax, faltaNota } = contar(t.respostas || {}, t.notas_disc || {});
+  const pendentes = tentativas.filter((x) => x.status === "pendente" && x.user_id !== uid);
+  const proxima = pendentes.length ? pendentes[pendentes.length - 1] : null; // a mais antiga primeiro
+
+  const nav = el("div", "rev-nav");
+  nav.append(voltar);
+  if (proxima) nav.append(botao(`Próxima para corrigir (${pendentes.length}) →`, "ghost", () => (location.hash = "#/admin/revisar/" + proxima.user_id)));
+  box.append(nav);
+
+  // cabeçalho: quem é, quando entregou, situação e nota
+  const cab = el("section", "f-cartao f-topo rev-cab");
+  const quem = el("div", "rev-quem");
+  quem.append(avatar(t.user_id, "enorme"));
+  const qtxt = el("div");
+  qtxt.append(el("p", "eyebrow", "Revisão da prova"), el("h1", null, perfil(t.user_id).nick));
+  const sit = el("div", "ed-tags");
+  sit.append(el("span", "pill " + t.status, ROTULO[t.status]));
+  if (t.status === "aprovado") sit.append(el("span", "pill " + (t.cargo_dado ? "cargo" : "falta-cargo"), t.cargo_dado ? "🏅 Cargo dado" : "Falta dar o cargo"));
+  sit.append(el("span", "pill", "Entregou " + dataHora(t.enviado_em)));
+  qtxt.append(sit);
+  quem.append(qtxt);
+  const nota = el("div", "rev-nota");
+  nota.append(el("span", null, "Nota"), el("b", null, num(pts)), el("small", null, `de ${num(notaMax)}`));
+  quem.append(nota);
+  cab.append(quem);
+  const resumo = el("p", "hint rev-resumo");
+  resumo.textContent =
+    `Acertou ${acertos} de ${total} objetivas.` +
+    (faltaNota ? ` Falta dar nota em ${faltaNota} discursiva${faltaNota === 1 ? "" : "s"} (contam 0 até você dar).` : "");
+  cab.append(resumo);
+  box.append(cab);
+
+  // as perguntas, uma por cartão
   const resp = t.respostas || {};
   perguntas.forEach((q, i) => {
-    const it = el("div", "resp-item");
-    it.append(topoPergunta(q, `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
+    const c = el("section", "f-cartao f-perg");
+    c.append(topoPergunta(q, `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
+    if (q.imagem) c.append(imagem(q.imagem, "f-img", "Imagem da pergunta"));
+    if (q.video) c.append(videoEl(q.video));
     const v = resp[q.id];
     if (q.tipo === "multipla") {
       const certa = gabarito.has(q.id) ? gabarito.get(q.id) : null;
-      if (typeof v !== "number") it.append(el("p", "valor resp-vazia", "Em branco"));
-      else {
-        const ok = certa == null ? null : v === certa;
-        const p = el("p", "valor" + (ok === true ? " ok" : ok === false ? " nao" : ""));
-        p.append(el("span", null, ok === true ? "✓" : ok === false ? "✗" : "•"));
-        const vi = (q.opcoes_img || [])[v];
-        if (vi) p.append(imagem(vi, "mini-img", ""));
-        p.append(el("span", null, q.opcoes[v] || `Alternativa ${String.fromCharCode(65 + v)}`));
-        it.append(p);
-      }
-      if (certa != null && v !== certa)
-        it.append(el("p", "gab", "Certa: " + (q.opcoes[certa] || `Alternativa ${String.fromCharCode(65 + certa)}`)));
+      if (certa != null && typeof v === "number") c.classList.add(v === certa ? "certa" : "errada");
+      const ops = el("div", "opcoes" + (temImgNasOpcoes(q) ? " com-img" : ""));
+      q.opcoes.forEach((_, idx) => {
+        const inp = el("input");
+        inp.type = "radio";
+        inp.disabled = true;
+        inp.checked = v === idx;
+        let marca = null,
+          cl = "";
+        if (certa === idx) {
+          cl = "e-certa";
+          marca = el("span", "marca-resp", v === idx ? "✓ Acertou" : "✓ Certa");
+        } else if (v === idx) {
+          cl = certa == null ? "" : "e-errada";
+          marca = el("span", "marca-resp", certa == null ? "• Escolheu" : "✗ Escolheu");
+        }
+        const lab = montarOpcao(q, idx, inp, marca);
+        if (cl) lab.classList.add(cl);
+        ops.append(lab);
+      });
+      c.append(ops);
+      if (typeof v !== "number") c.append(el("p", "resp-vazia", "Em branco"));
+      if (certa == null) c.append(el("p", "ed-dica", "Sem gabarito: não entra na nota."));
     } else {
-      it.append(v ? el("p", "valor", v) : el("p", "valor resp-vazia", "Em branco"));
-      if (Number(q.pontos) > 0) it.append(campoNota(t, q));
+      c.classList.add("disc-destaque");
+      c.append(v ? el("p", "resp-texto grande", v) : el("p", "resp-vazia", "Em branco"));
+      if (Number(q.pontos) > 0) c.append(campoNota(t, q));
     }
-    corpo.append(it);
+    box.append(c);
   });
 
-  const av = el("div", "avaliar");
-  const nota = el("textarea");
-  nota.maxLength = 500;
-  nota.rows = 2;
-  nota.placeholder = "Recado do professor (opcional: aparece pra pessoa e no aviso do Discord)";
-  nota.dataset.foco = "nota-" + t.user_id;
-  nota.value = notas.has(t.user_id) ? notas.get(t.user_id) : t.comentario || "";
-  nota.oninput = () => notas.set(t.user_id, nota.value);
-  const acoes = el("div", "acoes");
-  const ap = botao("✅ Aprovar", "aprovar", () => avaliar(t, "aprovado"));
-  const rp = botao("❌ Reprovar", "reprovar", () => avaliar(t, "reprovado"));
-  ap.disabled = t.status === "aprovado" && !notas.has(t.user_id);
-  rp.disabled = t.status === "reprovado" && !notas.has(t.user_id);
-  acoes.append(ap, rp);
-  if (t.status !== "pendente") acoes.append(botao("Voltar para pendente", "ghost", () => avaliar(t, "pendente")));
-  av.append(nota, acoes);
+  // decisão
+  const av = el("section", "f-cartao avaliar rev-decisao");
+  av.append(el("h2", "f-enunciado", "Decisão"));
+  const recado = el("textarea");
+  recado.maxLength = 500;
+  recado.rows = 2;
+  recado.placeholder = "Recado do professor (opcional: aparece pra pessoa e no aviso do Discord)";
+  recado.dataset.foco = "nota-" + t.user_id;
+  recado.value = notas.has(t.user_id) ? notas.get(t.user_id) : t.comentario || "";
+  recado.oninput = () => notas.set(t.user_id, recado.value);
+  av.append(recado);
   if (t.status === "aprovado") {
     const ch = el("label", "chave");
     const ci = el("input");
@@ -1884,8 +2075,8 @@ function cartaoResposta(t) {
     ch.append(ci, el("span", null, `Já coloquei o cargo "${config.cargo}" no Discord`));
     av.append(ch);
   }
-  const rodape = el("div", "acoes");
-  rodape.append(
+  const extras = el("div", "acoes");
+  extras.append(
     botao("Copiar nick", "ghost", async () => {
       try {
         await navigator.clipboard.writeText(perfil(t.user_id).nick);
@@ -1894,13 +2085,24 @@ function cartaoResposta(t) {
         toast("Não deu para copiar.", true);
       }
     }),
-    botao("Liberar para refazer", "ghost perigo", () => liberar(t)),
   );
-  av.append(rodape);
-  corpo.append(av);
-  if (t.avaliado_em) corpo.append(el("p", "hint", "Corrigida em " + dataHora(t.avaliado_em)));
-  d.append(corpo);
-  return d;
+  if (t.status !== "pendente") extras.append(botao("Voltar para pendente", "ghost", () => avaliar(t, "pendente")));
+  extras.append(botao("Liberar para refazer", "ghost perigo", () => liberar(t)));
+  av.append(extras);
+  if (t.avaliado_em) av.append(el("p", "hint", "Corrigida em " + dataHora(t.avaliado_em)));
+  box.append(av);
+
+  // barra fixa embaixo: nota + Aprovar / Reprovar sempre à mão
+  const barra = el("div", "rev-barra");
+  const bn = el("span", "rev-barra-nota");
+  bn.append(el("b", null, `${num(pts)}/${num(notaMax)}`), el("span", null, faltaNota ? ` · ${faltaNota} sem nota` : " pontos"));
+  const ap = botao("✅ Aprovar", "aprovar", () => avaliar(t, "aprovado"));
+  const rp = botao("❌ Reprovar", "reprovar", () => avaliar(t, "reprovado"));
+  ap.disabled = t.status === "aprovado" && !notas.has(t.user_id);
+  rp.disabled = t.status === "reprovado" && !notas.has(t.user_id);
+  barra.append(bn, rp, ap);
+  box.append(barra);
+  return box;
 }
 
 // nota de uma discursiva: salva sozinha ao sair do campo
@@ -2021,6 +2223,7 @@ function render(forcar = false) {
   const rota = rotaAtual();
   const nova = JSON.stringify([
     rota,
+    location.hash,
     meuId(),
     souAdmin,
     config,
@@ -2053,7 +2256,7 @@ function render(forcar = false) {
 }
 
 window.addEventListener("hashchange", () => {
-  if (location.hash === "#/admin" && !souAdmin) location.hash = "#/";
+  if (location.hash.startsWith("#/admin") && !souAdmin) location.hash = "#/";
   render(true);
   window.scrollTo(0, 0);
 });
@@ -2130,7 +2333,7 @@ async function conferirAtualizacao() {
   const { data } = await sb.auth.getSession();
   session = data.session;
   await Promise.all([session ? salvarPerfil() : null, verificarAdmin()]);
-  if (location.hash === "#/admin" && !souAdmin) location.hash = "#/";
+  if (location.hash.startsWith("#/admin") && !souAdmin) location.hash = "#/";
   await carregar();
 
   sb.auth.onAuthStateChange(async (_evento, s) => {
@@ -2141,7 +2344,7 @@ async function conferirAtualizacao() {
     rascEd = null;
     edSujo = false;
     await Promise.all([s ? salvarPerfil() : null, verificarAdmin()]);
-    if (location.hash === "#/admin" && !souAdmin) location.hash = "#/";
+    if (location.hash.startsWith("#/admin") && !souAdmin) location.hash = "#/";
     await carregar();
     render(true);
   });
@@ -2151,7 +2354,15 @@ async function conferirAtualizacao() {
     .on("postgres_changes", { event: "*", schema: "public", table: "qz_config" }, agendarRecarga)
     .on("postgres_changes", { event: "*", schema: "public", table: "qz_perguntas" }, agendarRecarga)
     .on("postgres_changes", { event: "*", schema: "public", table: "qz_tentativas" }, agendarRecarga)
+    .on("postgres_changes", { event: "*", schema: "public", table: "qz_fazendo" }, agendarFazendo)
     .subscribe();
+
+  // quem está fazendo: a pessoa avisa em qual pergunta está e manda sinal a cada ~25 s
+  document.addEventListener("focusin", marcarPerguntaAtual);
+  document.addEventListener("pointerdown", marcarPerguntaAtual);
+  setInterval(() => enviarProgresso(), 25_000);
+  // no painel do admin: atualiza o "há X min" e tira quem saiu
+  setInterval(() => souAdmin && rotaAtual() === "admin" && atualizarAoVivo(), 15_000);
   // ao voltar para a aba, confere de novo (caso o tempo real tenha caído)
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
