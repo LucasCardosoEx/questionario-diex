@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207h";
+const VERSAO = "20261207i";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -1108,7 +1108,8 @@ let ultimoProg = "";
 let ultimoProgEm = 0;
 
 function fazendoAgora() {
-  return !!(session && config && config.aberto && !minha && rotaAtual() === "" && perguntas.length);
+  // o admin testando a prova não aparece no "fazendo agora"
+  return !!(session && !souAdmin && config && config.aberto && !minha && rotaAtual() === "" && perguntas.length);
 }
 
 function contarRespondidas() {
@@ -1474,7 +1475,7 @@ function painelAoVivo() {
   const box = el("section", "ao-vivo");
   box.id = "ao-vivo";
   const ativos = fazendo
-    .filter((f) => Date.now() - new Date(f.visto_em).getTime() < ONLINE_MS)
+    .filter((f) => f.user_id !== meuId() && Date.now() - new Date(f.visto_em).getTime() < ONLINE_MS)
     .sort((a, b) => new Date(a.comecou_em) - new Date(b.comecou_em));
   if (!ativos.length) {
     box.hidden = true;

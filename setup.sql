@@ -249,6 +249,7 @@ language plpgsql security definer set search_path = public as $$
 declare uid uuid := auth.uid();
 begin
   if uid is null then return; end if;
+  if eh_admin() then return; end if; -- o admin testando não conta
   if not (select aberto from qz_config where id = 1) then return; end if;
   if exists (select 1 from qz_tentativas where user_id = uid) then return; end if;
   insert into qz_fazendo (user_id, respondidas, total, atual)
@@ -580,6 +581,9 @@ begin
     end;
   end loop;
 end $$;
+
+-- o admin não aparece no "fazendo agora"
+delete from public.qz_fazendo where user_id in (select user_id from public.admins);
 
 -- provas ainda para corrigir não guardam nota (versões antigas gravavam)
 update public.qz_tentativas
