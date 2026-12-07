@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206g";
+const VERSAO = "20261206h";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -1016,6 +1016,17 @@ function cartaoPergunta(q, i, r) {
         marcar(true);
         if (limpar) limpar.hidden = false;
       };
+      // clicar de novo na opção já marcada desmarca
+      // (o click chega antes do change, então o rascunho ainda tem a escolha antiga)
+      inp.onclick = () => {
+        const atual = lerRascunho();
+        if (atual[q.id] !== idx) return;
+        inp.checked = false;
+        delete atual[q.id];
+        salvarRascunho(atual);
+        marcar(false);
+        if (limpar) limpar.hidden = true;
+      };
       ops.append(montarOpcao(q, idx, inp));
     });
     c.append(ops);
@@ -1444,6 +1455,13 @@ function edEditor() {
       r.setAttribute("aria-label", `Alternativa ${idx + 1} é a certa`);
       r.onchange = () => {
         e.certa = idx;
+        sujo();
+        redesenha(`op-${idx}`);
+      };
+      // clicar de novo na certa tira o gabarito
+      r.onclick = () => {
+        if (e.certa !== idx) return;
+        e.certa = null;
         sujo();
         redesenha(`op-${idx}`);
       };
