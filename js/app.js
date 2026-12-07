@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206e";
+const VERSAO = "20261206f";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -215,13 +215,23 @@ function autoAltura(t) {
 }
 
 // acertos e nota de uma prova com o gabarito atual (o banco faz a mesma conta na correção)
-function contar(respostas) {
+function contar(respostas, notasDisc = {}) {
   let acertos = 0,
     total = 0,
     nota = 0,
-    notaMax = 0;
+    notaMax = 0,
+    faltaNota = 0;
   for (const q of perguntas) {
-    if (q.tipo !== "multipla" || !gabarito.has(q.id)) continue;
+    const pts = Number(q.pontos) || 0;
+    if (q.tipo === "discursiva") {
+      if (pts <= 0) continue;
+      notaMax += pts;
+      const n = notasDisc[q.id];
+      if (typeof n === "number") nota += Math.min(pts, Math.max(0, n));
+      else if (typeof respostas[q.id] === "string") faltaNota++;
+      continue;
+    }
+    if (pts <= 0 || !gabarito.has(q.id)) continue;
     total++;
     notaMax += Number(q.pontos);
     if (respostas[q.id] === gabarito.get(q.id)) {
@@ -229,7 +239,7 @@ function contar(respostas) {
       nota += Number(q.pontos);
     }
   }
-  return { acertos, total, nota, notaMax };
+  return { acertos, total, nota, notaMax, faltaNota };
 }
 
 // "1,5" / "10,0"
@@ -239,7 +249,7 @@ function num(n) {
 function pontosTxt(n) {
   return `${num(n)} ${Number(n) === 1 ? "ponto" : "pontos"}`;
 }
-// soma dos pontos das questões que valem ponto (as que têm gabarito)
+// soma dos pontos das questões que valem ponto (objetivas com gabarito e discursivas)
 function pontosDaProva() {
   return perguntas.reduce((t, q) => t + (q.vale_ponto ? Number(q.pontos) : 0), 0);
 }
@@ -665,7 +675,7 @@ async function salvarEditor() {
     if (opcoes.length < 2) return toast("Coloque pelo menos 2 alternativas.", true);
   }
   const pontos = Math.round(Number(e.pontos) * 10) / 10;
-  if (e.tipo === "multipla" && !(pontos >= 0.1 && pontos <= 99.9)) return toast("O peso vai de 0,1 a 99,9.", true);
+  if (!(pontos >= 0 && pontos <= 99.9)) return toast("O peso vai de 0 a 99,9.", true);
   const r = await chamar(
     "qz_salvar_pergunta",
     {
@@ -678,7 +688,7 @@ async function salvarEditor() {
       p_obrigatoria: e.obrigatoria,
       p_imagem: e.imagem,
       p_opcoes_img: e.tipo === "multipla" ? imgs : [],
-      p_pontos: e.tipo === "multipla" ? pontos : 1,
+      p_pontos: pontos,
     },
     "Pergunta salva.",
   );
@@ -742,7 +752,11 @@ async function avaliar(t, status) {
   if (status !== "pendente") {
     const ok = await pergunta(
       status === "aprovado" ? `Aprovar ${nick}?` : `Reprovar ${nick}?`,
-      "Sai o aviso no canal do Discord marcando a pessoa" + (status === "aprovado" ? `, com o cargo "${config.cargo}".` : "."),
+      (contar(t.respostas || {}, t.notas_disc || {}).faltaNota
+        ? `Ainda tem ${contar(t.respostas || {}, t.notas_disc || {}).faltaNota} discursiva(s) sem nota (contam como 0). `
+        : "") +
+        "Sai o aviso no canal do Discord marcando a pessoa" +
+        (status === "aprovado" ? `, com o cargo "${config.cargo}".` : "."),
       { ok: status === "aprovado" ? "Aprovar" : "Reprovar", perigo: status === "reprovado", icone: status === "aprovado" ? "✅" : "❌" },
     );
     if (!ok) return;
@@ -960,7 +974,7 @@ function temImgNasOpcoes(q) {
 function topoPergunta(q, texto) {
   const t = el("div", "f-perg-topo");
   t.append(el("p", "f-num", texto));
-  if (q.tipo === "multipla" && q.vale_ponto) t.append(el("span", "f-pontos", pontosTxt(q.pontos)));
+  if (q.vale_ponto) t.append(el("span", "f-pontos", pontosTxt(q.pontos)));
   return t;
 }
 
@@ -1163,6 +1177,12 @@ function revisao() {
     } else {
       const v = resp[q.id];
       c.append(v ? el("p", "resp-texto", v) : el("p", "resp-vazia", "Em branco"));
+      const dada = (minha.notas_disc || {})[q.id];
+      if (minha.status !== "pendente" && q.vale_ponto) {
+        const n = typeof dada === "number" ? dada : 0;
+        c.classList.add(n >= Number(q.pontos) ? "certa" : n > 0 ? "" : "errada");
+        c.append(el("p", "nota-disc", `Nota do professor: ${num(n)} de ${num(q.pontos)}`));
+      }
     }
     box.append(c);
   });
@@ -1241,7 +1261,7 @@ function edCompacto(q, i) {
   if (q.imagem) txt.append(imagem(q.imagem, "ed-thumb", "Imagem da pergunta"));
   const tags = el("div", "ed-tags");
   tags.append(el("span", "pill", q.tipo === "multipla" ? "◉ Múltipla escolha" : "¶ Discursiva"));
-  if (q.tipo === "multipla") tags.append(el("span", "pill cargo", pontosTxt(q.pontos)));
+  tags.append(Number(q.pontos) > 0 ? el("span", "pill cargo", pontosTxt(q.pontos)) : el("span", "pill", "Não conta ponto"));
   if (q.tipo === "multipla" && !gabarito.has(q.id)) tags.append(el("span", "pill falta-cargo", "Sem gabarito"));
   if (!q.obrigatoria) tags.append(el("span", "pill", "Opcional"));
   txt.append(tags);
@@ -1490,6 +1510,7 @@ function edEditor() {
       c.append(el("p", "ed-dica", `⚠ Já tem ${tentativas.length} prova(s) entregue(s). Mudar a ordem das alternativas ou o gabarito muda a correção delas.`));
   } else {
     c.append(el("div", "ed-discursiva", "Texto de resposta longa"));
+    c.append(el("p", "ed-dica", "O peso aqui é a nota máxima. Você dá a nota de cada resposta na aba Respostas."));
   }
 
   const pe = el("div", "ed-pe");
@@ -1503,11 +1524,11 @@ function edEditor() {
   };
   ch.append(ci, el("span", null, "Obrigatória"));
   pe.append(ch);
-  if (e.tipo === "multipla") {
+  {
     const peso = el("label", "ed-peso");
     const pi = el("input");
     pi.type = "number";
-    pi.min = "0.1";
+    pi.min = "0";
     pi.max = "99.9";
     pi.step = "0.1";
     pi.inputMode = "decimal";
@@ -1519,11 +1540,16 @@ function edEditor() {
     };
     pi.onblur = () => {
       const v = Math.round(Number(e.pontos) * 10) / 10;
-      if (v >= 0.1 && v <= 99.9) pi.value = v.toFixed(1);
+      if (v >= 0 && v <= 99.9) pi.value = v.toFixed(1);
     };
     peso.append(el("span", null, "Vale"), pi, el("span", null, "pts"));
-    peso.title = e.certa == null ? "Sem gabarito a questão não conta ponto" : "Peso da questão (em décimos)";
-    if (e.certa == null) peso.classList.add("sem-gab");
+    const semGab = e.tipo === "multipla" && e.certa == null;
+    peso.title = semGab
+      ? "Sem gabarito a questão não conta ponto"
+      : e.tipo === "discursiva"
+        ? "Nota máxima: você dá a nota de cada resposta na correção (0 = não conta)"
+        : "Peso da questão em décimos (0 = não conta)";
+    if (semGab) peso.classList.add("sem-gab");
     pe.append(peso);
   }
   const original = e.id && perguntas.find((q) => q.id === e.id);
@@ -1607,13 +1633,14 @@ function cartaoResposta(t) {
   d.open = abertos.has(t.user_id);
   d.ontoggle = () => (d.open ? abertos.add(t.user_id) : abertos.delete(t.user_id));
   const s = el("summary");
-  const { acertos, total, nota: pts, notaMax } = contar(t.respostas || {});
+  const { acertos, total, nota: pts, notaMax, faltaNota } = contar(t.respostas || {}, t.notas_disc || {});
   s.append(pessoa(t.user_id));
-  if (total) {
+  if (notaMax > 0) {
     const pl = el("span", "placar", `🎯 ${num(pts)}/${num(notaMax)}`);
-    pl.title = `Acertou ${acertos} de ${total}`;
+    pl.title = `Acertou ${acertos} de ${total} nas objetivas`;
     s.append(pl);
   }
+  if (faltaNota) s.append(el("span", "pill pendente", `✎ ${faltaNota} sem nota`));
   s.append(el("span", "pill " + t.status, ROTULO[t.status]));
   if (t.status === "aprovado") s.append(el("span", "pill " + (t.cargo_dado ? "cargo" : "falta-cargo"), t.cargo_dado ? "🏅 Cargo dado" : "Dar cargo"));
   s.append(el("span", "quando", dataHora(t.enviado_em)));
@@ -1641,6 +1668,7 @@ function cartaoResposta(t) {
         it.append(el("p", "gab", "Certa: " + (q.opcoes[certa] || `Alternativa ${String.fromCharCode(65 + certa)}`)));
     } else {
       it.append(v ? el("p", "valor", v) : el("p", "valor resp-vazia", "Em branco"));
+      if (Number(q.pontos) > 0) it.append(campoNota(t, q));
     }
     corpo.append(it);
   });
@@ -1687,6 +1715,52 @@ function cartaoResposta(t) {
   if (t.avaliado_em) corpo.append(el("p", "hint", "Corrigida em " + dataHora(t.avaliado_em)));
   d.append(corpo);
   return d;
+}
+
+// nota de uma discursiva: salva sozinha ao sair do campo
+function campoNota(t, q) {
+  const lab = el("label", "nota-campo");
+  const inp = el("input");
+  inp.type = "number";
+  inp.min = "0";
+  inp.max = String(q.pontos);
+  inp.step = "0.1";
+  inp.inputMode = "decimal";
+  inp.placeholder = "–";
+  inp.dataset.foco = `nota-${t.user_id}-${q.id}`;
+  const atual = (t.notas_disc || {})[q.id];
+  inp.value = typeof atual === "number" ? Number(atual).toFixed(1) : "";
+  const salvar = async () => {
+    const txt = String(inp.value).replace(",", ".").trim();
+    const valor = txt === "" ? null : Math.round(Number(txt) * 10) / 10;
+    if (valor !== null && !(valor >= 0 && valor <= Number(q.pontos))) {
+      toast(`A nota vai de 0 a ${num(q.pontos)}.`, true);
+      inp.value = typeof atual === "number" ? Number(atual).toFixed(1) : "";
+      return;
+    }
+    if (valor === (typeof atual === "number" ? atual : null)) return;
+    const r = await chamar("qz_dar_nota", { p_user: t.user_id, p_pergunta: q.id, p_valor: valor });
+    if (r) {
+      som("salvar");
+      toast(valor === null ? "Nota tirada." : `Nota ${num(valor)} salva.`);
+      await carregar();
+    }
+  };
+  inp.onchange = salvar;
+  inp.onkeydown = (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      inp.blur();
+    }
+  };
+  const max = el("button", "ghost mini", "Nota cheia");
+  max.type = "button";
+  max.onclick = () => {
+    inp.value = Number(q.pontos).toFixed(1);
+    salvar();
+  };
+  lab.append(el("span", null, "Nota:"), inp, el("span", null, `de ${num(q.pontos)}`), max);
+  return lab;
 }
 
 function adminAjustes() {

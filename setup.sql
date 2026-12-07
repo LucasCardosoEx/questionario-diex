@@ -70,9 +70,12 @@ alter table public.qz_perguntas add column if not exists opcoes_img jsonb not nu
 alter table public.qz_perguntas add column if not exists pontos     numeric(3,1) not null default 1.0;
 -- diz se a questão conta ponto (tem gabarito) sem revelar qual é a certa
 alter table public.qz_perguntas add column if not exists vale_ponto boolean not null default false;
-do $$ begin
-  alter table public.qz_perguntas add constraint qz_pontos_validos check (pontos between 0.1 and 99.9);
-exception when duplicate_object then null; end $$;
+-- peso de 0 (não conta) a 99,9
+alter table public.qz_perguntas drop constraint if exists qz_pontos_validos;
+alter table public.qz_perguntas add constraint qz_pontos_validos check (pontos between 0 and 99.9);
+-- discursivas também valem ponto (a nota é dada pelo admin na correção)
+update public.qz_perguntas set vale_ponto = (pontos > 0)
+ where tipo = 'discursiva' and vale_ponto <> (pontos > 0);
 
 -- a certa fica separada: a galera lê as perguntas, mas nunca o gabarito
 create table if not exists public.qz_gabarito (
@@ -99,6 +102,8 @@ create table if not exists public.qz_tentativas (
 create index if not exists qz_tentativas_enviado on public.qz_tentativas (enviado_em desc);
 alter table public.qz_tentativas add column if not exists nota     numeric(6,1);
 alter table public.qz_tentativas add column if not exists nota_max numeric(6,1);
+-- nota que o admin deu em cada discursiva: { "<id da pergunta>": 1.5 }
+alter table public.qz_tentativas add column if not exists notas_disc jsonb not null default '{}'::jsonb;
 
 -- ---------------------------------------------------------------------
 --  Quem lê o quê
@@ -134,16 +139,30 @@ grant select on public.qz_perguntas, public.qz_gabarito, public.qz_tentativas to
 --  Conta acertos de uma prova com o gabarito atual
 -- ---------------------------------------------------------------------
 drop function if exists public.qz_contar(jsonb);
+drop function if exists public.qz_contar(jsonb, jsonb);
+-- acertos/total contam só as objetivas com gabarito;
+-- a nota soma as objetivas certas + as notas dadas nas discursivas
 create or replace function public.qz_contar(
-  p_respostas jsonb, out acertos int, out total int, out nota numeric, out nota_max numeric)
+  p_respostas jsonb, p_notas jsonb,
+  out acertos int, out total int, out nota numeric, out nota_max numeric)
 language sql stable security definer set search_path = public as $$
-  select count(*) filter (where (p_respostas ->> g.pergunta_id::text) = g.certa::text)::int,
-         count(*)::int,
-         coalesce(sum(p.pontos) filter (where (p_respostas ->> g.pergunta_id::text) = g.certa::text), 0),
-         coalesce(sum(p.pontos), 0)
-    from public.qz_gabarito g
-    join public.qz_perguntas p on p.id = g.pergunta_id
-   where p.tipo = 'multipla';
+  with obj as (
+    select count(*) filter (where (p_respostas ->> g.pergunta_id::text) = g.certa::text)::int as acertos,
+           count(*)::int as total,
+           coalesce(sum(p.pontos) filter (where (p_respostas ->> g.pergunta_id::text) = g.certa::text), 0) as nota,
+           coalesce(sum(p.pontos), 0) as nota_max
+      from public.qz_gabarito g
+      join public.qz_perguntas p on p.id = g.pergunta_id
+     where p.tipo = 'multipla' and p.pontos > 0
+  ), disc as (
+    select coalesce(sum(least(p.pontos, greatest(0,
+             case when jsonb_typeof(coalesce(p_notas, '{}'::jsonb) -> p.id::text) = 'number'
+                  then (p_notas ->> p.id::text)::numeric else 0 end))), 0) as nota,
+           coalesce(sum(p.pontos), 0) as nota_max
+      from public.qz_perguntas p
+     where p.tipo = 'discursiva' and p.pontos > 0
+  )
+  select obj.acertos, obj.total, obj.nota + disc.nota, obj.nota_max + disc.nota_max from obj, disc;
 $$;
 
 -- ---------------------------------------------------------------------
@@ -261,7 +280,7 @@ begin
   if coalesce(btrim(p_enunciado), '') = '' then raise exception 'Escreva a pergunta.'; end if;
   if not qz_imagem_ok(nullif(p_imagem, '')) then raise exception 'A imagem da pergunta não foi encontrada. Envie de novo.'; end if;
   pts := round(coalesce(p_pontos, 1), 1);
-  if pts < 0.1 or pts > 99.9 then raise exception 'O peso vai de 0,1 a 99,9.'; end if;
+  if pts < 0 or pts > 99.9 then raise exception 'O peso vai de 0 a 99,9.'; end if;
 
   if p_tipo = 'multipla' then
     if p_opcoes is null or jsonb_typeof(p_opcoes) <> 'array' then raise exception 'Alternativas inválidas.'; end if;
@@ -309,7 +328,8 @@ begin
   else
     delete from qz_gabarito where pergunta_id = novo;
   end if;
-  update qz_perguntas set vale_ponto = (p_tipo = 'multipla' and p_certa is not null) where id = novo;
+  update qz_perguntas set vale_ponto = pts > 0 and (p_tipo = 'discursiva' or p_certa is not null)
+   where id = novo;
   return novo;
 end $$;
 
@@ -377,7 +397,7 @@ begin
   if p_status not in ('pendente', 'aprovado', 'reprovado') then raise exception 'Status inválido.'; end if;
   select * into t from qz_tentativas where user_id = p_user;
   if t is null then raise exception 'Essa prova não existe mais.'; end if;
-  select * into c from qz_contar(t.respostas);
+  select * into c from qz_contar(t.respostas, t.notas_disc);
   update qz_tentativas set
     status      = p_status,
     comentario  = nullif(left(btrim(coalesce(p_comentario, '')), 500), ''),
@@ -388,6 +408,39 @@ begin
     avaliado_em = case when p_status = 'pendente' then null else now() end,
     cargo_dado  = case when p_status = 'aprovado' then cargo_dado else false end
   where user_id = p_user;
+end $$;
+
+-- admin dá a nota de uma discursiva (null tira a nota). A nota final é recalculada.
+create or replace function public.qz_dar_nota(p_user uuid, p_pergunta uuid, p_valor numeric)
+returns numeric
+language plpgsql security definer set search_path = public as $$
+declare
+  q  qz_perguntas;
+  t  qz_tentativas;
+  v  numeric(4,1);
+  ns jsonb;
+  c  record;
+begin
+  if not eh_admin() then raise exception 'Só o admin pode fazer isso.'; end if;
+  select * into q from qz_perguntas where id = p_pergunta;
+  if q is null or q.tipo <> 'discursiva' then raise exception 'Essa pergunta não é discursiva.'; end if;
+  select * into t from qz_tentativas where user_id = p_user;
+  if t is null then raise exception 'Essa prova não existe mais.'; end if;
+  if p_valor is null then
+    ns := t.notas_disc - p_pergunta::text;
+  else
+    v := round(p_valor, 1);
+    if v < 0 or v > q.pontos then
+      raise exception 'A nota dessa pergunta vai de 0 a %.', replace(q.pontos::text, '.', ',');
+    end if;
+    ns := t.notas_disc || jsonb_build_object(p_pergunta::text, v);
+  end if;
+  select * into c from qz_contar(t.respostas, ns);
+  update qz_tentativas set
+    notas_disc = ns,
+    acertos = c.acertos, total = c.total, nota = c.nota, nota_max = c.nota_max
+  where user_id = p_user;
+  return v;
 end $$;
 
 create or replace function public.qz_marcar_cargo(p_user uuid, p_dado boolean) returns void
@@ -409,7 +462,8 @@ end $$;
 -- ---------------------------------------------------------------------
 --  Quem pode chamar cada função
 -- ---------------------------------------------------------------------
-revoke all on function public.qz_contar(jsonb) from public, anon, authenticated;
+revoke all on function public.qz_contar(jsonb, jsonb) from public, anon, authenticated;
+revoke all on function public.qz_dar_nota(uuid, uuid, numeric) from public, anon;
 revoke all on function public.qz_imagem_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_enviar(jsonb) from public, anon;
 revoke all on function public.qz_minha_correcao() from public, anon;
@@ -428,6 +482,7 @@ grant execute on function
   public.qz_apagar_pergunta(uuid),
   public.qz_mover_pergunta(uuid, int),
   public.qz_avaliar(uuid, text, text),
+  public.qz_dar_nota(uuid, uuid, numeric),
   public.qz_marcar_cargo(uuid, boolean),
   public.qz_liberar(uuid)
 to authenticated;

@@ -1092,3 +1092,7 @@ img.quebrada { min-height: 60px; min-width: 120px; opacity: 0.4; }
 .ed-peso { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: var(--muted); }
 .ed-peso input { width: 76px; min-height: 38px; padding: 6px 8px; text-align: center; font-weight: 700; color: var(--ouro); }
 .ed-peso.sem-gab input { color: var(--muted); }
+.nota-disc { margin: 10px 0 0; font-weight: 600; font-size: 14px; color: var(--ouro); }
+.nota-campo { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; font-weight: 600; color: var(--muted); flex-wrap: wrap; }
+.nota-campo input { width: 76px; min-height: 36px; padding: 6px 8px; text-align: center; font-weight: 700; color: var(--ouro); }
+button.mini { min-height: 32px; padding: 4px 10px; font-size: 12px; }
