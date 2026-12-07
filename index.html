@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!--
+      Segurança: o navegador só roda scripts, fontes e sons deste site e só
+      conversa com o Supabase. Imagens: do próprio site e do Discord (avatares).
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; media-src 'self'; img-src 'self' data: https://cdn.discordapp.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>Prova do DiEx</title>
+    <meta name="description" content="A prova (nada séria) da comunidade DiEx. Passou, ganha cargo no servidor." />
+    <link rel="icon" type="image/png" sizes="32x32" href="img/icone-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="img/icone-16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="img/icone-180.png" />
+    <meta name="theme-color" content="#0c0c13" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:title" content="Prova do DiEx" />
+    <meta property="og:description" content="Passou, ganha o cargo. Reprovou, ganha zoeira." />
+    <meta property="og:image" content="https://lucascardosoex.github.io/questionario-diex/img/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <link rel="preload" href="fonts/bodoni-moda-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="css/style.css?v=20261206a" />
+  </head>
+  <body>
+    <!-- Tela de carregamento (some sozinha quando o site termina de carregar) -->
+    <div class="carregamento" id="carregamento" role="status" aria-live="polite">
+      <div class="carr-moldura">
+        <img class="carr-foto" alt="" />
+        <img class="carr-foto" alt="" />
+      </div>
+      <p class="carr-titulo">Carregando<span class="pontos"><i>.</i><i>.</i><i>.</i></span></p>
+      <p class="carr-frase"></p>
+      <div class="carr-barra" aria-hidden="true"><span></span></div>
+    </div>
+    <script src="js/carregando.js?v=20261206a"></script>
+
+    <div class="pagina">
+      <header class="topo">
+        <a class="marca" href="#/"
+          ><img class="marca-icone" src="img/icone-180.png" alt="" width="36" height="36" /><span class="marca-txt"
+            >Prova <em>DiEx</em></span
+          ><span class="marca-tag">Nada séria</span></a
+        >
+        <div class="conta" id="conta" aria-live="polite"><span class="hint">Carregando…</span></div>
+      </header>
+
+      <div class="notice" id="aviso" role="alert" hidden></div>
+
+      <main id="app" tabindex="-1"></main>
+
+      <footer class="rodape">
+        <div class="rodape-cols">
+          <section class="rodape-sobre">
+            <a class="marca" href="#/">Prova <span>DiEx</span></a>
+            <p>
+              A prova (nada séria) da comunidade DiEx. Responda, espere a
+              correção e, se passar, ganhe um cargo no servidor.
+            </p>
+            <p class="hint">
+              As discursivas não valem ponto: servem só pra gente rir depois.
+            </p>
+          </section>
+
+          <section class="rodape-creditos">
+            <h2>Créditos</h2>
+            <p class="autor">
+              Feito por <b>ArthasEx</b>
+              <a class="icone" href="https://github.com/LucasCardosoEx" target="_blank" rel="noopener"
+                aria-label="GitHub de ArthasEx" title="GitHub"
+                ><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" /></svg
+              ></a>
+            </p>
+            <p>Desenvolvido com o apoio do Claude, da Anthropic.</p>
+            <p><a href="https://github.com/LucasCardosoEx/questionario-diex" target="_blank" rel="noopener">Código aberto no GitHub</a></p>
+          </section>
+
+          <section class="rodape-discord">
+            <h2>Comunidade</h2>
+            <p>Quer entrar no servidor do Discord? Chame o ArthasEx no Discord para receber o convite.</p>
+            <div class="discord-tag">
+              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.3 4.4A19.6 19.6 0 0 0 15.4 3l-.6 1.3a18 18 0 0 0-5.6 0L8.6 3a19.6 19.6 0 0 0-4.9 1.5C.6 9.1-.3 13.7.1 18.2a19.8 19.8 0 0 0 6 3l1.3-2.1a12.8 12.8 0 0 1-2-1l.5-.4a14 14 0 0 0 12.2 0l.5.4c-.6.4-1.3.7-2 1l1.3 2.1a19.7 19.7 0 0 0 6-3c.5-5.2-.8-9.8-3.6-13.8ZM8.3 15.5c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Zm7.4 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4Z" /></svg>
+              <span id="nome-discord">ArthasEx</span>
+              <button type="button" class="ghost" id="copiar-discord">Copiar</button>
+            </div>
+            <a class="outro-site" href="https://lucascardosoex.github.io/DiExAwardsVote2026/" target="_blank" rel="noopener">
+              <img class="outro-icone" src="img/awards-icone.png" alt="" width="32" height="32" />
+              <span><b>DiEx Awards</b><small>A votação do The Game Awards da comunidade</small></span>
+              <span aria-hidden="true">→</span>
+            </a>
+            <a class="outro-site" href="https://lucascardosoex.github.io/amigo-oculto-diex/" target="_blank" rel="noopener">
+              <img class="outro-icone" src="img/amigo-icone.png" alt="" width="32" height="32" />
+              <span><b>Amigo Oculto</b><small>O amigo oculto de jogos do DiEx</small></span>
+              <span aria-hidden="true">→</span>
+            </a>
+          </section>
+        </div>
+
+        <div class="rodape-legal">
+          <p>Projeto de fãs, feito pra zoar. Nenhuma nota aqui tem valor acadêmico (nem moral).</p>
+          <p>
+            O login pelo Discord usa só seu nick, sua foto e seu ID (para o aviso
+            do resultado te marcar no canal). Suas respostas só são vistas por
+            você e pelo admin. No canal sai só se você passou ou reprovou.
+          </p>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Janela de confirmação (no lugar do pop-up do navegador) -->
+    <dialog class="janela pergunta" id="janela-pergunta" aria-labelledby="pergunta-titulo">
+      <div class="janela-corpo">
+        <div class="pergunta-icone" id="pergunta-icone" aria-hidden="true">📝</div>
+        <h2 id="pergunta-titulo"></h2>
+        <p id="pergunta-texto"></p>
+        <div class="janela-botoes">
+          <button type="button" class="ghost" id="pergunta-nao" data-sem-som>Cancelar</button>
+          <button type="button" class="primario" id="pergunta-sim" data-sem-som>Confirmar</button>
+        </div>
+      </div>
+    </dialog>
+    <div class="toast" id="toast" role="status" hidden></div>
+
+    <!-- biblioteca do Supabase hospedada no próprio site (v2.45.4), sem depender de CDN -->
+    <script src="js/vendor/supabase.js?v=2.45.4"></script>
+    <script src="js/config.js?v=20261206a"></script>
+    <script src="js/app.js?v=20261206a"></script>
+    <script src="js/extras.js?v=20261206a"></script>
+  </body>
+</html>

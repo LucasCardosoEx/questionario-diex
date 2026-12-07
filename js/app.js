@@ -1,0 +1,1582 @@
+// =====================================================================
+//  Prova do DiEx — lógica do site
+//  Todas as regras de verdade ficam no banco (setup.sql). Aqui é só a tela:
+//  mesmo que alguém mexa neste arquivo pelo navegador, o banco recusa.
+// =====================================================================
+"use strict";
+
+const CFG = window.QZ_CONFIG;
+// Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
+const VERSAO = "20261206a";
+const $ = (s) => document.querySelector(s);
+const MAX_TEXTO = 2000;
+
+let sb = null;
+let session = null;
+let souAdmin = false;
+let ocupado = false;
+let perfis = {}; // id -> { id, nick, avatar }
+let config = null; // { titulo, descricao, cargo, aberto }
+let perguntas = []; // na ordem da prova
+let minha = null; // a minha prova entregue (ou null)
+let correcao = null; // Map pergunta_id -> índice certo (só depois da correção)
+// só do admin
+let gabarito = new Map(); // pergunta_id -> índice certo
+let tentativas = []; // todas as provas entregues
+let abaAdmin = lerLocal("qz-aba-admin") || "perguntas";
+let filtro = "todas";
+let editando = null; // id da pergunta aberta no editor, "nova" ou null
+let rascEd = null; // o que está sendo editado (não se perde quando a tela redesenha)
+let edSujo = false;
+const abertos = new Set(); // provas expandidas na aba Respostas
+const notas = new Map(); // recado do professor sendo digitado, por pessoa
+let assinatura = "";
+
+// ---------------------------------------------------------------------
+//  Guardar coisas no navegador (sem quebrar se estiver bloqueado)
+// ---------------------------------------------------------------------
+function lerLocal(chave) {
+  try {
+    return localStorage.getItem(chave);
+  } catch {
+    return null;
+  }
+}
+function gravarLocal(chave, valor) {
+  try {
+    if (valor == null) localStorage.removeItem(chave);
+    else localStorage.setItem(chave, valor);
+  } catch {}
+}
+
+// Rascunho das respostas: recarregou a página, nada se perde
+function chaveRascunho() {
+  return "qz-rascunho-" + (meuId() || "anon");
+}
+function lerRascunho() {
+  try {
+    const r = JSON.parse(lerLocal(chaveRascunho()) || "{}");
+    return r && typeof r === "object" ? r : {};
+  } catch {
+    return {};
+  }
+}
+function salvarRascunho(r) {
+  gravarLocal(chaveRascunho(), Object.keys(r).length ? JSON.stringify(r) : null);
+}
+
+// ---------------------------------------------------------------------
+//  Sons (os mesmos do Amigo Oculto, na pasta songs/)
+// ---------------------------------------------------------------------
+const audios = {};
+const VOLUME = 0.28;
+const AJUSTE = { confirmar: 1.28, salvar: 1.24, cancelar: 0.53, hover: 0.3, zerou: 1.3, desistiu: 3.07, revelar: 1.92, hl3: 0.55, fase: 1.08, tambor: 1.3 };
+function som(nome) {
+  try {
+    let a = audios[nome];
+    if (!a) a = audios[nome] = new Audio(`songs/${nome}.mp3`);
+    a.currentTime = 0;
+    a.volume = Math.min(1, VOLUME * (AJUSTE[nome] || 1));
+    const p = a.play();
+    if (p) p.catch(() => {});
+  } catch {}
+}
+
+function confete(qtd = 90) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const cores = ["#ff4f6d", "#e8b44c", "#3ddc84", "#ffffff", "#9b7bff"];
+  const box = el("div", "confete");
+  for (let i = 0; i < qtd; i++) {
+    const c = el("i");
+    c.style.left = Math.random() * 100 + "vw";
+    c.style.background = cores[i % cores.length];
+    c.style.animationDelay = Math.random() * 0.5 + "s";
+    c.style.animationDuration = 1.8 + Math.random() * 1.6 + "s";
+    c.style.setProperty("--giro", Math.random() * 720 - 360 + "deg");
+    c.style.setProperty("--x", Math.random() * 30 - 15 + "vw");
+    box.append(c);
+  }
+  document.body.append(box);
+  setTimeout(() => box.remove(), 4000);
+}
+
+// ---------------------------------------------------------------------
+//  Utilidades de tela (tudo com textContent: nada do usuário vira HTML)
+// ---------------------------------------------------------------------
+function el(tag, classe, texto) {
+  const e = document.createElement(tag);
+  if (classe) e.className = classe;
+  if (texto != null) e.textContent = texto;
+  return e;
+}
+
+function botao(texto, classe, acao) {
+  const b = el("button", classe, texto);
+  b.type = "button";
+  if (acao) b.onclick = acao;
+  return b;
+}
+
+function toast(msg, alerta = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  t.classList.toggle("alerta", alerta);
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.hidden = true), 4000);
+}
+
+function aviso(msg, erro) {
+  const a = $("#aviso");
+  a.textContent = msg || "";
+  a.hidden = !msg;
+  a.classList.toggle("err", !!erro);
+}
+
+// Janela de confirmação bonita. Devolve true (confirmou) ou false.
+function pergunta(titulo, texto, { ok = "Confirmar", perigo = false, icone = "📝" } = {}) {
+  const d = $("#janela-pergunta");
+  $("#pergunta-titulo").textContent = titulo;
+  $("#pergunta-texto").textContent = texto || "";
+  $("#pergunta-icone").textContent = icone;
+  const sim = $("#pergunta-sim");
+  sim.textContent = ok;
+  sim.className = perigo ? "primario perigo-forte" : "primario";
+  return new Promise((resolve) => {
+    const fim = (v) => {
+      d.onclose = null;
+      if (d.open) d.close();
+      if (!v) som("cancelar");
+      resolve(v);
+    };
+    sim.onclick = () => fim(true);
+    $("#pergunta-nao").onclick = () => fim(false);
+    d.onclose = () => fim(false); // Esc
+    d.showModal();
+    sim.focus();
+  });
+}
+
+function perfil(id) {
+  return perfis[id] || { id, nick: "Alguém", avatar: null };
+}
+
+function avatar(id, classe = "") {
+  const p = perfil(id);
+  if (p.avatar) {
+    const i = el("img", "av " + classe);
+    i.src = p.avatar;
+    i.alt = "";
+    i.title = p.nick;
+    i.loading = "lazy";
+    i.referrerPolicy = "no-referrer";
+    i.onerror = () => i.replaceWith(letra());
+    return i;
+  }
+  return letra();
+  function letra() {
+    const d = el("span", "av " + classe, (p.nick || "?")[0].toUpperCase());
+    d.title = p.nick;
+    d.setAttribute("aria-hidden", "true");
+    return d;
+  }
+}
+
+function pessoa(id, classe = "") {
+  const box = el("span", "pessoa " + classe);
+  box.append(avatar(id, classe.includes("grande") ? "grande" : ""), el("b", null, perfil(id).nick));
+  return box;
+}
+
+function meuId() {
+  return session ? session.user.id : null;
+}
+
+function nickDoDiscord(u) {
+  const m = u.user_metadata || {};
+  return (m.custom_claims && m.custom_claims.global_name) || m.full_name || m.name || m.user_name || "Sem nome";
+}
+
+function dataHora(iso) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "America/Sao_Paulo",
+  });
+}
+
+// textarea que cresce conforme digita
+function autoAltura(t) {
+  t.style.height = "auto";
+  t.style.height = t.scrollHeight + 2 + "px";
+}
+
+// acertos de uma prova com o gabarito atual (o banco faz a mesma conta na correção)
+function contar(respostas) {
+  let acertos = 0,
+    total = 0;
+  for (const q of perguntas) {
+    if (q.tipo !== "multipla" || !gabarito.has(q.id)) continue;
+    total++;
+    if (respostas[q.id] === gabarito.get(q.id)) acertos++;
+  }
+  return { acertos, total };
+}
+
+// ---------------------------------------------------------------------
+//  Banco
+// ---------------------------------------------------------------------
+async function chamar(funcao, args, ok) {
+  if (ocupado) return null;
+  ocupado = true;
+  document.body.classList.add("ocupado");
+  const { data, error } = await sb.rpc(funcao, args);
+  ocupado = false;
+  document.body.classList.remove("ocupado");
+  if (error) {
+    console.error(error);
+    toast(textoErro(error), true);
+    return null;
+  }
+  if (ok) toast(ok);
+  return data == null ? true : data;
+}
+
+function textoErro(e) {
+  const m = (e && e.message) || "";
+  if (/permission denied|JWT|not authorized/i.test(m)) return "Sem permissão. Entre de novo com o Discord.";
+  if (/Failed to fetch|NetworkError/i.test(m)) return "Sem conexão. Tente de novo.";
+  if (/function .* does not exist|Could not find the function/i.test(m))
+    return "O banco ainda não tem essa função. Rode o SQL de novo no Supabase.";
+  return m || "Algo deu errado. Tente de novo.";
+}
+
+async function salvarPerfil() {
+  const u = session.user;
+  const p = {
+    id: u.id,
+    nick: nickDoDiscord(u),
+    avatar: (u.user_metadata || {}).avatar_url || null,
+    atualizado_em: new Date().toISOString(),
+  };
+  perfis[u.id] = p;
+  // o banco troca nick e foto pelos dados reais do Discord
+  const { error } = await sb.from("perfis").upsert(p);
+  if (error) console.error(error);
+}
+
+async function verificarAdmin() {
+  souAdmin = false;
+  if (!session) return;
+  const { data, error } = await sb.from("admins").select("user_id").eq("user_id", meuId()).maybeSingle();
+  souAdmin = !error && !!data;
+}
+
+let carregando = null;
+let deNovo = false;
+// Carrega tudo. Se pedirem de novo no meio, roda mais uma vez no fim (sem duplicar).
+function carregar() {
+  if (carregando) {
+    deNovo = true;
+    return carregando;
+  }
+  carregando = (async () => {
+    try {
+      await carregarTudo();
+    } finally {
+      carregando = null;
+      if (deNovo) {
+        deNovo = false;
+        carregar();
+      }
+    }
+  })();
+  return carregando;
+}
+
+async function carregarTudo() {
+  const nada = Promise.resolve({ data: null });
+  const [c, q, m] = await Promise.all([
+    sb.from("qz_config").select("titulo,descricao,cargo,aberto").eq("id", 1).maybeSingle(),
+    session
+      ? sb.from("qz_perguntas").select("id,ordem,tipo,enunciado,ajuda,opcoes,obrigatoria").order("ordem").order("criada_em")
+      : nada,
+    session ? sb.from("qz_tentativas").select("*").eq("user_id", meuId()).maybeSingle() : nada,
+  ]);
+  if (c.error || !c.data) {
+    console.error(c.error);
+    aviso("Não deu para carregar a prova. Confira se o setup.sql foi rodado no Supabase do Amigo Oculto.", true);
+    terminouCarga();
+    return render(true);
+  }
+  aviso("");
+  config = c.data;
+  perguntas = q.error ? [] : q.data || [];
+  minha = m.error ? null : m.data;
+
+  correcao = null;
+  if (minha && minha.status !== "pendente") {
+    const r = await sb.rpc("qz_minha_correcao");
+    if (!r.error) correcao = new Map((r.data || []).map((x) => [x.pergunta_id, x.certa]));
+  }
+
+  if (souAdmin) {
+    const [g, t, p] = await Promise.all([
+      sb.from("qz_gabarito").select("pergunta_id,certa"),
+      sb.from("qz_tentativas").select("*").order("enviado_em", { ascending: false }),
+      sb.from("perfis").select("id,nick,avatar"),
+    ]);
+    gabarito = new Map((g.data || []).map((x) => [x.pergunta_id, x.certa]));
+    tentativas = t.data || [];
+    (p.data || []).forEach((x) => (perfis[x.id] = x));
+  } else {
+    gabarito = new Map();
+    tentativas = [];
+  }
+  terminouCarga();
+  render();
+}
+
+function terminouCarga() {
+  if (window.fimCarregamento) window.fimCarregamento();
+}
+
+let recarga;
+function agendarRecarga() {
+  clearTimeout(recarga);
+  recarga = setTimeout(carregar, 400);
+}
+
+// ---------------------------------------------------------------------
+//  Ações da galera
+// ---------------------------------------------------------------------
+async function entrar() {
+  const { error } = await sb.auth.signInWithOAuth({
+    provider: "discord",
+    options: { redirectTo: location.origin + location.pathname, scopes: "identify" },
+  });
+  if (error) aviso("Não deu para abrir o login do Discord: " + error.message, true);
+}
+
+// confere as obrigatórias e marca em vermelho as que faltam (igual ao Forms)
+function validarProva(r) {
+  let primeira = null;
+  for (const q of perguntas) {
+    const v = r[q.id];
+    const falta = q.tipo === "multipla" ? typeof v !== "number" : !(typeof v === "string" && v.trim());
+    const cartao = document.querySelector(`.f-perg[data-id="${q.id}"]`);
+    if (cartao) cartao.classList.toggle("erro", q.obrigatoria && falta);
+    if (q.obrigatoria && falta && !primeira) primeira = cartao;
+  }
+  return primeira;
+}
+
+async function entregar() {
+  const r = lerRascunho();
+  const falta = validarProva(r);
+  if (falta) {
+    falta.scrollIntoView({ behavior: "smooth", block: "center" });
+    const campo = falta.querySelector("input, textarea");
+    if (campo) setTimeout(() => campo.focus({ preventScroll: true }), 350);
+    return toast("Faltam perguntas obrigatórias.", true);
+  }
+  const vazias = perguntas.filter((q) => {
+    const v = r[q.id];
+    return q.tipo === "multipla" ? typeof v !== "number" : !(typeof v === "string" && v.trim());
+  }).length;
+  const ok = await pergunta(
+    "Entregar a prova?",
+    (vazias ? `Você deixou ${vazias} em branco. ` : "") + "Depois de entregar não dá para mudar nenhuma resposta.",
+    { ok: "Entregar", icone: "📝" },
+  );
+  if (!ok) return;
+  const respostas = {};
+  for (const q of perguntas) {
+    const v = r[q.id];
+    if (q.tipo === "multipla" && typeof v === "number") respostas[q.id] = v;
+    if (q.tipo === "discursiva" && typeof v === "string" && v.trim()) respostas[q.id] = v.trim().slice(0, MAX_TEXTO);
+  }
+  if (await chamar("qz_enviar", { p_respostas: respostas }, "Prova entregue! 📨")) {
+    salvarRascunho({});
+    som("confirmar");
+    confete(40);
+    await carregar();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+async function limparFormulario() {
+  if (!(await pergunta("Limpar formulário?", "Todas as respostas que você marcou somem.", { ok: "Limpar", perigo: true, icone: "🧽" })))
+    return;
+  salvarRascunho({});
+  render(true);
+}
+
+// ---------------------------------------------------------------------
+//  Ações do admin
+// ---------------------------------------------------------------------
+async function salvarConfig(dados, ok) {
+  const c = { ...config, ...dados };
+  const r = await chamar(
+    "qz_salvar_config",
+    { p_titulo: c.titulo, p_descricao: c.descricao, p_cargo: c.cargo, p_aberto: c.aberto },
+    ok,
+  );
+  if (r) {
+    som(dados.aberto != null && dados.aberto !== config.aberto ? "fase" : "salvar");
+    await carregar();
+  }
+  return r;
+}
+
+async function alternarAberto() {
+  const abrir = !config.aberto;
+  if (abrir && !perguntas.length) return toast("Crie pelo menos uma pergunta antes de abrir.", true);
+  const ok = await pergunta(
+    abrir ? "Abrir a prova?" : "Fechar a prova?",
+    abrir
+      ? "A galera passa a ver as perguntas e conseguir entregar."
+      : "Ninguém mais consegue entregar. Quem já entregou continua vendo o resultado.",
+    { ok: abrir ? "Abrir" : "Fechar", icone: abrir ? "🔓" : "🔒", perigo: !abrir },
+  );
+  if (ok) await salvarConfig({ aberto: abrir }, abrir ? "Prova aberta! 🔓" : "Prova fechada. 🔒");
+}
+
+function abrirEditor(q) {
+  const id = q ? q.id : "nova";
+  if (editando === id) return;
+  const seguir = () => {
+    editando = id;
+    edSujo = false;
+    rascEd = {
+      id: q ? q.id : null,
+      tipo: q ? q.tipo : "multipla",
+      enunciado: q ? q.enunciado : "",
+      ajuda: q ? q.ajuda || "" : "",
+      opcoes: q && q.tipo === "multipla" ? [...q.opcoes] : ["", ""],
+      certa: q && gabarito.has(q.id) ? gabarito.get(q.id) : null,
+      obrigatoria: q ? q.obrigatoria : true,
+    };
+    render(true);
+    const t = document.querySelector(".ed.editando .ed-enunciado");
+    if (t) {
+      t.focus();
+      t.setSelectionRange(t.value.length, t.value.length);
+      t.closest(".ed").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
+  if (edSujo) {
+    pergunta("Descartar a edição?", "A pergunta aberta tem mudanças que não foram salvas.", { ok: "Descartar", perigo: true, icone: "✏️" }).then(
+      (ok) => ok && seguir(),
+    );
+  } else seguir();
+}
+
+function fecharEditor() {
+  editando = null;
+  rascEd = null;
+  edSujo = false;
+  render(true);
+}
+
+async function salvarEditor() {
+  const e = rascEd;
+  if (!e.enunciado.trim()) {
+    const t = document.querySelector(".ed.editando .ed-enunciado");
+    if (t) t.focus();
+    return toast("Escreva a pergunta.", true);
+  }
+  let opcoes = [],
+    certa = null;
+  if (e.tipo === "multipla") {
+    // alternativas vazias somem sozinhas (e a certa acompanha)
+    e.opcoes.forEach((o, i) => {
+      if (!o.trim()) return;
+      if (i === e.certa) certa = opcoes.length;
+      opcoes.push(o.trim());
+    });
+    if (opcoes.length < 2) return toast("Coloque pelo menos 2 alternativas.", true);
+  }
+  const r = await chamar(
+    "qz_salvar_pergunta",
+    {
+      p_id: e.id,
+      p_tipo: e.tipo,
+      p_enunciado: e.enunciado.trim(),
+      p_ajuda: e.ajuda.trim(),
+      p_opcoes: opcoes,
+      p_certa: certa,
+      p_obrigatoria: e.obrigatoria,
+    },
+    "Pergunta salva.",
+  );
+  if (r) {
+    som("salvar");
+    editando = null;
+    rascEd = null;
+    edSujo = false;
+    await carregar();
+  }
+}
+
+async function duplicarPergunta(q) {
+  const r = await chamar(
+    "qz_salvar_pergunta",
+    {
+      p_id: null,
+      p_tipo: q.tipo,
+      p_enunciado: (q.enunciado + " (cópia)").slice(0, 500),
+      p_ajuda: q.ajuda || "",
+      p_opcoes: q.tipo === "multipla" ? q.opcoes : [],
+      p_certa: gabarito.has(q.id) ? gabarito.get(q.id) : null,
+      p_obrigatoria: q.obrigatoria,
+    },
+    "Pergunta duplicada (foi para o fim).",
+  );
+  if (r) {
+    editando = null;
+    rascEd = null;
+    edSujo = false;
+    await carregar();
+  }
+}
+
+async function apagarPergunta(q) {
+  const extra = tentativas.length ? ` As ${tentativas.length} provas já entregues perdem essa resposta.` : "";
+  if (!(await pergunta("Apagar a pergunta?", `"${q.enunciado.slice(0, 80)}" some da prova.${extra}`, { ok: "Apagar", perigo: true, icone: "🗑️" })))
+    return;
+  if (await chamar("qz_apagar_pergunta", { p_id: q.id }, "Pergunta apagada.")) {
+    editando = null;
+    rascEd = null;
+    edSujo = false;
+    await carregar();
+  }
+}
+
+async function moverPergunta(q, dir) {
+  if (await chamar("qz_mover_pergunta", { p_id: q.id, p_dir: dir })) await carregar();
+}
+
+async function avaliar(t, status) {
+  const nick = perfil(t.user_id).nick;
+  const comentario = notas.has(t.user_id) ? notas.get(t.user_id) : t.comentario || "";
+  if (status !== "pendente") {
+    const ok = await pergunta(
+      status === "aprovado" ? `Aprovar ${nick}?` : `Reprovar ${nick}?`,
+      "Sai o aviso no canal do Discord marcando a pessoa" + (status === "aprovado" ? `, com o cargo "${config.cargo}".` : "."),
+      { ok: status === "aprovado" ? "Aprovar" : "Reprovar", perigo: status === "reprovado", icone: status === "aprovado" ? "✅" : "❌" },
+    );
+    if (!ok) return;
+  }
+  const msg = { aprovado: `${nick} aprovado(a)! ✅`, reprovado: `${nick} reprovado(a). ❌`, pendente: "Voltou para pendente." }[status];
+  if (await chamar("qz_avaliar", { p_user: t.user_id, p_status: status, p_comentario: comentario }, msg)) {
+    notas.delete(t.user_id);
+    if (status === "aprovado") {
+      som("zerou");
+      confete(60);
+    } else if (status === "reprovado") som("desistiu");
+    await carregar();
+  }
+}
+
+async function marcarCargo(t, dado) {
+  if (await chamar("qz_marcar_cargo", { p_user: t.user_id, p_dado: dado }, dado ? "Marcado: cargo entregue 🏅" : "Desmarcado."))
+    await carregar();
+}
+
+async function liberar(t) {
+  const nick = perfil(t.user_id).nick;
+  if (
+    !(await pergunta(`Liberar ${nick} para refazer?`, "A prova entregue é apagada e a pessoa responde tudo de novo. Não volta atrás.", {
+      ok: "Apagar e liberar",
+      perigo: true,
+      icone: "🔁",
+    }))
+  )
+    return;
+  if (await chamar("qz_liberar", { p_user: t.user_id }, `${nick} pode refazer a prova.`)) {
+    abertos.delete(t.user_id);
+    await carregar();
+  }
+}
+
+async function testarWebhook() {
+  const r = await chamar("qz_testar_webhook", {});
+  if (r) toast(typeof r === "string" ? r : "Teste enviado.");
+}
+
+// ---------------------------------------------------------------------
+//  Topo
+// ---------------------------------------------------------------------
+function rotaAtual() {
+  const r = (location.hash.replace(/^#\/?/, "") || "").split("?")[0];
+  return r === "admin" && souAdmin ? "admin" : "";
+}
+
+function renderConta() {
+  const box = $("#conta");
+  box.replaceChildren();
+  if (!sb) return;
+  if (session) {
+    if (souAdmin) {
+      const noAdmin = rotaAtual() === "admin";
+      const adm = el("a", "botao-admin" + (noAdmin ? " ativo" : ""));
+      adm.href = noAdmin ? "#/" : "#/admin";
+      adm.title = noAdmin ? "Voltar para a prova" : "Painel do admin";
+      adm.append(el("span", "adm-icone", noAdmin ? "📝" : "⚙"), el("span", "adm-txt", noAdmin ? "Prova" : "Admin"));
+      box.append(adm);
+    }
+    box.append(
+      avatar(meuId()),
+      el("span", "conta-nick", perfil(meuId()).nick),
+      botao("Sair", "ghost", () => sb.auth.signOut()),
+    );
+  } else {
+    box.append(botao("Entrar com Discord", "discord", entrar));
+  }
+}
+
+// ---------------------------------------------------------------------
+//  Página da prova
+// ---------------------------------------------------------------------
+function cartaoTopo(comMeta) {
+  const c = el("section", "f-cartao f-topo");
+  c.append(el("p", "eyebrow", "Questionário oficial*"), el("h1", null, config.titulo));
+  if (config.descricao) c.append(el("p", "f-desc", config.descricao));
+  const cargo = el("div", "f-cargo");
+  cargo.append(el("span", "medalha", "🏅"), document.createTextNode("Quem passar ganha o cargo "), el("b", null, config.cargo));
+  c.append(cargo);
+  if (comMeta) {
+    const meta = el("div", "f-meta");
+    const quem = el("span", "pessoa");
+    quem.append(document.createTextNode("Respondendo como "), pessoa(meuId()));
+    const ast = el("span");
+    ast.append(el("span", "asterisco", "*"), document.createTextNode(" Indica uma pergunta obrigatória"));
+    meta.append(quem, ast);
+    c.append(meta);
+  }
+  return c;
+}
+
+function estado(icone, titulo, texto, botoes = [], classe = "") {
+  const c = el("section", "f-cartao f-estado " + classe);
+  c.append(el("span", "grande-icone", icone), el("h2", null, titulo));
+  if (texto) c.append(el("p", null, texto));
+  if (botoes.length) {
+    const a = el("div", "acoes");
+    a.append(...botoes);
+    c.append(a);
+  }
+  return c;
+}
+
+function viewProva() {
+  const box = el("div", "form");
+  if (!session) {
+    box.append(cartaoTopo(false));
+    box.append(
+      estado(
+        "🔐",
+        "Entre para fazer a prova",
+        "O login pelo Discord serve só pra saber quem é quem (e te marcar quando sair o resultado).",
+        [botao("Entrar com Discord", "discord grande", entrar)],
+      ),
+    );
+    return box;
+  }
+  if (minha) {
+    box.append(cartaoTopo(false), cartaoResultado());
+    const rev = revisao();
+    if (rev) box.append(rev);
+    return box;
+  }
+  if (!config.aberto && !souAdmin) {
+    box.append(
+      cartaoTopo(false),
+      estado("🔒", "A prova está fechada", "O professor ainda não liberou (ou já recolheu as provas). Fica de olho no Discord."),
+    );
+    return box;
+  }
+  if (!perguntas.length) {
+    box.append(
+      cartaoTopo(false),
+      estado(
+        "🫥",
+        "Ainda não tem perguntas",
+        souAdmin ? "Crie as perguntas no painel do admin." : "Volte mais tarde.",
+        souAdmin ? [botao("Abrir o painel", "primario", () => (location.hash = "#/admin"))] : [],
+      ),
+    );
+    return box;
+  }
+  if (!config.aberto) box.append(el("p", "eyebrow eyebrow-centro", "Prévia: a prova está fechada, só você vê"));
+
+  box.append(cartaoTopo(true));
+  const r = lerRascunho();
+  // tira do rascunho respostas de perguntas que mudaram ou sumiram
+  let mudou = false;
+  for (const k of Object.keys(r)) {
+    const q = perguntas.find((x) => x.id === k);
+    const ok =
+      q &&
+      ((q.tipo === "multipla" && Number.isInteger(r[k]) && r[k] >= 0 && r[k] < q.opcoes.length) ||
+        (q.tipo === "discursiva" && typeof r[k] === "string"));
+    if (!ok) {
+      delete r[k];
+      mudou = true;
+    }
+  }
+  if (mudou) salvarRascunho(r);
+
+  perguntas.forEach((q, i) => box.append(cartaoPergunta(q, i, r)));
+
+  const acoes = el("div", "f-acoes");
+  const prog = el("div", "f-progresso");
+  const barra = el("div", "barra");
+  barra.append(el("span"));
+  prog.append(barra, el("span", "f-prog-txt"));
+  const btns = el("div", "acoes");
+  btns.style.margin = "0";
+  btns.append(botao("Limpar formulário", "link", limparFormulario), botao("Entregar prova", "primario grande", entregar));
+  acoes.append(prog, btns);
+  box.append(acoes, el("p", "f-rodape-nota", "Nunca envie senhas pelo Formulários do DiEx. (Brincadeira, é só que o Google Forms tem esse aviso.)"));
+  setTimeout(atualizarProgresso);
+  return box;
+}
+
+function atualizarProgresso() {
+  const r = lerRascunho();
+  const feitas = perguntas.filter((q) => {
+    const v = r[q.id];
+    return q.tipo === "multipla" ? typeof v === "number" : typeof v === "string" && v.trim();
+  }).length;
+  const span = document.querySelector(".f-progresso .barra span");
+  const txt = document.querySelector(".f-prog-txt");
+  if (span) span.style.width = (perguntas.length ? (100 * feitas) / perguntas.length : 0) + "%";
+  if (txt) txt.textContent = `${feitas} de ${perguntas.length} respondidas`;
+}
+
+function cartaoPergunta(q, i, r) {
+  const c = el("section", "f-cartao f-perg");
+  c.dataset.id = q.id;
+  c.append(el("p", "f-num", `Pergunta ${i + 1} de ${perguntas.length}`));
+  const h = el("p", "f-enunciado", q.enunciado);
+  if (q.obrigatoria) {
+    h.append(" ", el("span", "asterisco", "*"));
+    h.lastChild.setAttribute("aria-label", "obrigatória");
+  }
+  h.id = "enun-" + q.id;
+  c.append(h);
+  if (q.ajuda) c.append(el("p", "f-ajuda", q.ajuda));
+
+  const marcar = (respondida) => {
+    c.classList.toggle("respondida", respondida);
+    if (respondida) c.classList.remove("erro");
+    atualizarProgresso();
+  };
+
+  if (q.tipo === "multipla") {
+    const ops = el("div", "opcoes");
+    ops.setAttribute("role", "radiogroup");
+    ops.setAttribute("aria-labelledby", h.id);
+    q.opcoes.forEach((txt, idx) => {
+      const lab = el("label", "opcao");
+      const inp = el("input");
+      inp.type = "radio";
+      inp.name = "q-" + q.id;
+      inp.value = idx;
+      inp.dataset.foco = `r-${q.id}-${idx}`;
+      inp.checked = r[q.id] === idx;
+      inp.onchange = () => {
+        const atual = lerRascunho();
+        atual[q.id] = idx;
+        salvarRascunho(atual);
+        marcar(true);
+        if (limpar) limpar.hidden = false;
+      };
+      lab.append(inp, el("span", null, txt));
+      ops.append(lab);
+    });
+    c.append(ops);
+    // no Forms, pergunta não obrigatória tem "Limpar seleção"
+    let limpar = null;
+    if (!q.obrigatoria) {
+      limpar = botao("Limpar seleção", "link", () => {
+        const atual = lerRascunho();
+        delete atual[q.id];
+        salvarRascunho(atual);
+        ops.querySelectorAll("input").forEach((x) => (x.checked = false));
+        limpar.hidden = true;
+        marcar(false);
+      });
+      limpar.style.marginTop = "6px";
+      limpar.hidden = typeof r[q.id] !== "number";
+      c.append(limpar);
+    }
+    c.classList.toggle("respondida", typeof r[q.id] === "number");
+  } else {
+    const t = el("textarea", "f-texto");
+    t.rows = 1;
+    t.maxLength = MAX_TEXTO;
+    t.placeholder = "Sua resposta";
+    t.setAttribute("aria-labelledby", h.id);
+    t.dataset.foco = "t-" + q.id;
+    t.value = typeof r[q.id] === "string" ? r[q.id] : "";
+    const conta = el("p", "f-conta-letras");
+    const contar = () => {
+      conta.textContent = `${t.value.length}/${MAX_TEXTO}`;
+      conta.hidden = t.value.length < MAX_TEXTO * 0.75;
+    };
+    t.oninput = () => {
+      const atual = lerRascunho();
+      if (t.value) atual[q.id] = t.value;
+      else delete atual[q.id];
+      salvarRascunho(atual);
+      autoAltura(t);
+      contar();
+      marcar(!!t.value.trim());
+    };
+    contar();
+    c.append(t, conta);
+    requestAnimationFrame(() => autoAltura(t));
+    c.classList.toggle("respondida", !!(t.value && t.value.trim()));
+  }
+  const err = el("p", "f-erro-msg");
+  err.append(el("span", null, "⚠"), el("span", null, "Esta pergunta é obrigatória"));
+  c.append(err);
+  return c;
+}
+
+const ZOEIRA_REPROVOU = [
+  "Volte quando tiver estudado.",
+  "O cargo olhou pra você e disse \"hoje não\".",
+  "Recuperação em fevereiro.",
+  "Pelo menos o nome você escreveu certo.",
+];
+
+function cartaoResultado() {
+  const t = minha;
+  // som e confete só na primeira vez que vê cada resultado
+  const chave = "qz-visto-" + meuId();
+  const marca = t.status + ":" + (t.avaliado_em || t.enviado_em);
+  const novo = lerLocal(chave) !== marca;
+  if (novo) {
+    gravarLocal(chave, marca);
+    setTimeout(() => {
+      if (t.status === "aprovado") {
+        som("zerou");
+        confete();
+      } else if (t.status === "reprovado") som("desistiu");
+    }, 300);
+  }
+  const placar = t.total ? `Você acertou ${t.acertos} de ${t.total} nas objetivas.` : "";
+
+  if (t.status === "pendente") {
+    const c = estado(
+      "",
+      "Prova entregue!",
+      "Agora é com o professor (ArthasEx). Quando ele corrigir, o resultado aparece aqui e sai no canal do Discord.",
+      [],
+      "pendente",
+    );
+    c.querySelector(".grande-icone").append(el("span", "ampulheta", "⏳"));
+    c.append(el("p", "hint", "Entregue em " + dataHora(t.enviado_em)));
+    return c;
+  }
+  const aprovado = t.status === "aprovado";
+  const c = estado(aprovado ? "🎓" : "💀", aprovado ? "Parabéns!" : "Não foi dessa vez", null, [], t.status);
+  c.append(el("span", "carimbo " + (aprovado ? "ok" : "nao"), aprovado ? "Aprovado" : "Reprovado"));
+  if (aprovado) {
+    c.append(el("p", null, "Você ganhou o cargo"), el("span", "cargo-ganho", config.cargo));
+    c.append(
+      el(
+        "p",
+        "hint",
+        t.cargo_dado ? "O cargo já está no seu perfil do Discord. 🏅" : "O cargo é colocado à mão no Discord, pode levar um tempinho.",
+      ),
+    );
+  } else {
+    c.append(el("p", null, ZOEIRA_REPROVOU[Math.abs(hash(meuId())) % ZOEIRA_REPROVOU.length]));
+  }
+  if (placar) c.append(el("p", null, placar));
+  if (t.comentario) {
+    const b = el("div", "bilhete-prof");
+    b.append(el("b", null, "Recado do professor"), el("span", null, t.comentario));
+    c.append(b);
+  }
+  return c;
+}
+
+function hash(s) {
+  let h = 0;
+  for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return h;
+}
+
+// as minhas respostas (com a correção, depois que o professor corrigir)
+function revisao() {
+  if (!perguntas.length) return null;
+  const box = el("div");
+  box.append(el("h2", "secao-titulo", correcao ? "Sua prova corrigida" : "Suas respostas"));
+  const resp = minha.respostas || {};
+  perguntas.forEach((q, i) => {
+    const c = el("section", "f-cartao f-perg");
+    c.append(el("p", "f-num", `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
+    if (q.tipo === "multipla") {
+      const certa = correcao && correcao.has(q.id) ? correcao.get(q.id) : null;
+      const mine = resp[q.id];
+      if (certa != null) c.classList.add(mine === certa ? "certa" : "errada");
+      const ops = el("div", "opcoes");
+      q.opcoes.forEach((txt, idx) => {
+        const lab = el("label", "opcao");
+        const inp = el("input");
+        inp.type = "radio";
+        inp.disabled = true;
+        inp.checked = mine === idx;
+        lab.append(inp, el("span", null, txt));
+        if (certa != null && idx === certa) {
+          lab.classList.add("e-certa");
+          lab.append(el("span", "marca-resp", mine === idx ? "✓ Acertou" : "✓ Certa"));
+        } else if (certa != null && idx === mine) {
+          lab.classList.add("e-errada");
+          lab.append(el("span", "marca-resp", "✗ Sua resposta"));
+        }
+        ops.append(lab);
+      });
+      c.append(ops);
+      if (typeof mine !== "number") c.append(el("p", "resp-vazia", "Em branco"));
+    } else {
+      const v = resp[q.id];
+      c.append(v ? el("p", "resp-texto", v) : el("p", "resp-vazia", "Em branco"));
+    }
+    box.append(c);
+  });
+  return box;
+}
+
+// ---------------------------------------------------------------------
+//  Painel do admin
+// ---------------------------------------------------------------------
+function viewAdmin() {
+  const box = el("div", "adm");
+  const topo = el("div", "adm-topo");
+  const tit = el("div");
+  tit.append(el("p", "eyebrow", "Painel do professor"), el("h1", null, "Prova do DiEx"));
+  const seg = el("div", "segmentado");
+  const pend = tentativas.filter((t) => t.status === "pendente").length;
+  [
+    ["perguntas", `Perguntas (${perguntas.length})`],
+    ["respostas", "Respostas", pend],
+    ["ajustes", "Ajustes"],
+  ].forEach(([id, txt, n]) => {
+    const b = botao(txt, abaAdmin === id ? "ativo" : "", () => {
+      abaAdmin = id;
+      gravarLocal("qz-aba-admin", id);
+      render(true);
+    });
+    if (n) b.append(el("span", "contador", String(n)));
+    seg.append(b);
+  });
+  topo.append(tit, seg);
+  box.append(topo);
+
+  const st = el("div", "status-prova" + (config.aberto ? " aberta" : ""));
+  const txt = el("span");
+  txt.append(el("span", "bolinha"), el("b", null, config.aberto ? "Prova aberta" : "Prova fechada"));
+  txt.append(el("span", "hint", config.aberto ? " · a galera consegue responder" : " · só você vê as perguntas"));
+  st.append(txt, botao(config.aberto ? "Fechar prova" : "Abrir prova", config.aberto ? "ghost" : "primario", alternarAberto));
+  box.append(st);
+
+  if (abaAdmin === "respostas") box.append(adminRespostas());
+  else if (abaAdmin === "ajustes") box.append(adminAjustes());
+  else box.append(adminPerguntas());
+  return box;
+}
+
+function adminPerguntas() {
+  const box = el("div");
+  if (!perguntas.length && editando !== "nova") {
+    const v = el("div", "f-cartao vazio");
+    v.append(el("b", null, "🫥"), document.createTextNode("Nenhuma pergunta ainda. Bora criar a primeira?"));
+    box.append(v);
+  }
+  perguntas.forEach((q, i) => box.append(editando === q.id ? edEditor() : edCompacto(q, i)));
+  if (editando === "nova") box.append(edEditor());
+  else box.append(botao("＋  Nova pergunta", "nova-pergunta", () => abrirEditor(null)));
+  return box;
+}
+
+function edCompacto(q, i) {
+  const c = el("section", "f-cartao ed");
+  c.tabIndex = 0;
+  c.title = "Clique para editar";
+  c.onclick = () => abrirEditor(q);
+  c.onkeydown = (e) => {
+    if (e.key === "Enter" && e.target === c) abrirEditor(q);
+  };
+  const cab = el("div", "ed-cabeca");
+  const txt = el("div");
+  txt.style.flex = "1";
+  txt.style.minWidth = "0";
+  txt.append(el("p", "f-num", `Pergunta ${i + 1}`));
+  const h = el("p", "f-enunciado", q.enunciado);
+  if (q.obrigatoria) h.append(" ", el("span", "asterisco", "*"));
+  txt.append(h);
+  if (q.ajuda) txt.append(el("p", "f-ajuda", q.ajuda));
+  const tags = el("div", "ed-tags");
+  tags.append(el("span", "pill", q.tipo === "multipla" ? "◉ Múltipla escolha" : "¶ Discursiva"));
+  if (q.tipo === "multipla" && !gabarito.has(q.id)) tags.append(el("span", "pill falta-cargo", "Sem gabarito"));
+  if (q.tipo === "discursiva") tags.append(el("span", "pill", "Não vale ponto"));
+  if (!q.obrigatoria) tags.append(el("span", "pill", "Opcional"));
+  txt.append(tags);
+  if (q.tipo === "multipla") {
+    const ul = el("ul", "ed-mini");
+    q.opcoes.forEach((o, idx) => {
+      const li = el("li", gabarito.get(q.id) === idx ? "certa" : "");
+      li.append(el("span", "bola"), el("span", null, o));
+      ul.append(li);
+    });
+    txt.append(ul);
+  }
+  const ordem = el("div", "ed-ordem");
+  const sobe = botao("↑", "ghost", (e) => {
+    e.stopPropagation();
+    moverPergunta(q, -1);
+  });
+  sobe.disabled = i === 0;
+  sobe.title = "Subir";
+  const desce = botao("↓", "ghost", (e) => {
+    e.stopPropagation();
+    moverPergunta(q, 1);
+  });
+  desce.disabled = i === perguntas.length - 1;
+  desce.title = "Descer";
+  ordem.append(sobe, desce);
+  cab.append(txt, ordem);
+  c.append(cab);
+  return c;
+}
+
+function edEditor() {
+  const e = rascEd;
+  const c = el("section", "f-cartao ed editando");
+  const sujo = () => (edSujo = true);
+  const redesenha = (foco) => {
+    c.replaceWith(edEditor());
+    if (foco) {
+      const f = document.querySelector(`.ed.editando [data-foco="${foco}"]`);
+      if (f) f.focus();
+    }
+  };
+
+  const linha = el("div", "ed-linha");
+  const en = el("textarea", "ed-enunciado");
+  en.rows = 1;
+  en.maxLength = 500;
+  en.placeholder = "Pergunta";
+  en.value = e.enunciado;
+  en.dataset.foco = "ed-enunciado";
+  en.oninput = () => {
+    e.enunciado = en.value;
+    autoAltura(en);
+    sujo();
+  };
+  requestAnimationFrame(() => autoAltura(en));
+  const tipo = el("select");
+  tipo.setAttribute("aria-label", "Tipo de pergunta");
+  [
+    ["multipla", "◉  Múltipla escolha"],
+    ["discursiva", "¶  Discursiva"],
+  ].forEach(([v, t]) => {
+    const o = el("option", null, t);
+    o.value = v;
+    o.selected = e.tipo === v;
+    tipo.append(o);
+  });
+  tipo.onchange = () => {
+    e.tipo = tipo.value;
+    if (e.tipo === "multipla" && e.opcoes.length < 2) e.opcoes = ["", ""];
+    sujo();
+    redesenha();
+  };
+  linha.append(en, tipo);
+  c.append(linha);
+
+  const aj = el("input", "ed-ajuda");
+  aj.placeholder = "Descrição ou dica (opcional)";
+  aj.maxLength = 300;
+  aj.value = e.ajuda;
+  aj.oninput = () => {
+    e.ajuda = aj.value;
+    sujo();
+  };
+  c.append(aj);
+
+  if (e.tipo === "multipla") {
+    const ops = el("div", "ed-opcoes");
+    e.opcoes.forEach((o, idx) => {
+      const row = el("div", "ed-opcao" + (e.certa === idx ? " certa" : ""));
+      const lab = el("label", "opcao");
+      lab.title = "Marcar como a certa";
+      const r = el("input");
+      r.type = "radio";
+      r.name = "ed-certa";
+      r.checked = e.certa === idx;
+      r.setAttribute("aria-label", `Alternativa ${idx + 1} é a certa`);
+      r.onchange = () => {
+        e.certa = idx;
+        sujo();
+        redesenha(`op-${idx}`);
+      };
+      lab.append(r);
+      const inp = el("input");
+      inp.type = "text";
+      inp.maxLength = 200;
+      inp.placeholder = `Opção ${idx + 1}`;
+      inp.value = o;
+      inp.dataset.foco = `op-${idx}`;
+      inp.oninput = () => {
+        e.opcoes[idx] = inp.value;
+        sujo();
+      };
+      // Enter cria a próxima alternativa (igual ao Forms)
+      inp.onkeydown = (ev) => {
+        if (ev.key !== "Enter") return;
+        ev.preventDefault();
+        if (idx === e.opcoes.length - 1 && e.opcoes.length < 10) {
+          e.opcoes.push("");
+          redesenha(`op-${idx + 1}`);
+        } else {
+          const prox = document.querySelector(`.ed.editando [data-foco="op-${idx + 1}"]`);
+          if (prox) prox.focus();
+        }
+      };
+      const x = botao("×", "icone-x", () => {
+        e.opcoes.splice(idx, 1);
+        if (e.certa === idx) e.certa = null;
+        else if (e.certa > idx) e.certa--;
+        sujo();
+        redesenha();
+      });
+      x.title = "Tirar alternativa";
+      x.disabled = e.opcoes.length <= 2;
+      row.append(lab, inp, x);
+      ops.append(row);
+    });
+    c.append(ops);
+    if (e.opcoes.length < 10) {
+      const add = el("div", "ed-add");
+      add.append(
+        botao("Adicionar opção", "link", () => {
+          e.opcoes.push("");
+          sujo();
+          redesenha(`op-${e.opcoes.length - 1}`);
+        }),
+      );
+      c.append(add);
+    }
+    const dica = el("p", "ed-dica");
+    if (e.certa == null) dica.append("Marque a bolinha da alternativa certa. Sem marcar, a pergunta fica sem gabarito (vale só pra zoeira).");
+    else {
+      dica.append("Gabarito: ", el("b", null, (e.opcoes[e.certa] || `Opção ${e.certa + 1}`).trim() || `Opção ${e.certa + 1}`), " ");
+      dica.append(
+        botao("Tirar gabarito", "link", () => {
+          e.certa = null;
+          sujo();
+          redesenha();
+        }),
+      );
+    }
+    c.append(dica);
+    if (e.id && tentativas.length)
+      c.append(el("p", "ed-dica", `⚠ Já tem ${tentativas.length} prova(s) entregue(s). Mudar a ordem das alternativas ou o gabarito muda a correção delas.`));
+  } else {
+    c.append(el("div", "ed-discursiva", "Texto de resposta longa · não vale ponto, é só pra rir depois"));
+  }
+
+  const pe = el("div", "ed-pe");
+  const ch = el("label", "chave primeiro");
+  const ci = el("input");
+  ci.type = "checkbox";
+  ci.checked = e.obrigatoria;
+  ci.onchange = () => {
+    e.obrigatoria = ci.checked;
+    sujo();
+  };
+  ch.append(ci, el("span", null, "Obrigatória"));
+  pe.append(ch);
+  const original = e.id && perguntas.find((q) => q.id === e.id);
+  if (original) {
+    const dup = botao("⧉", "ghost icone-btn", () => duplicarPergunta(original));
+    dup.title = "Duplicar";
+    dup.setAttribute("aria-label", "Duplicar");
+    const del = botao("🗑", "ghost icone-btn perigo", () => apagarPergunta(original));
+    del.title = "Apagar";
+    del.setAttribute("aria-label", "Apagar");
+    pe.append(dup, del, el("span", "separa"));
+  }
+  pe.append(
+    botao("Cancelar", "ghost", () => {
+      som("cancelar");
+      fecharEditor();
+    }),
+    botao("Salvar", "primario", salvarEditor),
+  );
+  c.append(pe);
+  // Ctrl+Enter salva
+  c.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      salvarEditor();
+    }
+  });
+  return c;
+}
+
+function adminRespostas() {
+  const box = el("div");
+  const n = (f) => tentativas.filter(f).length;
+  const resumo = el("div", "resumo");
+  [
+    ["", tentativas.length, "Entregues"],
+    ["pendente", n((t) => t.status === "pendente"), "Para corrigir"],
+    ["aprovado", n((t) => t.status === "aprovado"), "Aprovados"],
+    ["reprovado", n((t) => t.status === "reprovado"), "Reprovados"],
+    ["falta", n((t) => t.status === "aprovado" && !t.cargo_dado), "Falta dar o cargo"],
+  ].forEach(([cl, v, t]) => {
+    const d = el("div", cl);
+    d.append(el("b", null, String(v)), el("span", null, t));
+    resumo.append(d);
+  });
+  box.append(resumo);
+
+  const filtros = el("div", "filtros");
+  [
+    ["todas", "Todas"],
+    ["pendente", "Para corrigir"],
+    ["aprovado", "Aprovados"],
+    ["reprovado", "Reprovados"],
+    ["falta", "Falta dar o cargo"],
+  ].forEach(([id, t]) =>
+    filtros.append(
+      botao(t, filtro === id ? "ativo" : "", () => {
+        filtro = id;
+        render(true);
+      }),
+    ),
+  );
+  box.append(filtros);
+
+  const lista = tentativas.filter((t) =>
+    filtro === "todas" ? true : filtro === "falta" ? t.status === "aprovado" && !t.cargo_dado : t.status === filtro,
+  );
+  if (!lista.length) {
+    const v = el("div", "f-cartao vazio");
+    v.append(el("b", null, tentativas.length ? "🧹" : "📭"), document.createTextNode(tentativas.length ? "Nada aqui nesse filtro." : "Ninguém entregou ainda."));
+    box.append(v);
+  }
+  lista.forEach((t) => box.append(cartaoResposta(t)));
+  return box;
+}
+
+const ROTULO = { pendente: "Para corrigir", aprovado: "Aprovado", reprovado: "Reprovado" };
+
+function cartaoResposta(t) {
+  const d = el("details", "f-cartao resposta");
+  d.open = abertos.has(t.user_id);
+  d.ontoggle = () => (d.open ? abertos.add(t.user_id) : abertos.delete(t.user_id));
+  const s = el("summary");
+  const { acertos, total } = contar(t.respostas || {});
+  s.append(pessoa(t.user_id));
+  if (total) s.append(el("span", "placar", `🎯 ${acertos}/${total}`));
+  s.append(el("span", "pill " + t.status, ROTULO[t.status]));
+  if (t.status === "aprovado") s.append(el("span", "pill " + (t.cargo_dado ? "cargo" : "falta-cargo"), t.cargo_dado ? "🏅 Cargo dado" : "Dar cargo"));
+  s.append(el("span", "quando", dataHora(t.enviado_em)));
+  d.append(s);
+
+  const corpo = el("div", "resposta-corpo");
+  const resp = t.respostas || {};
+  perguntas.forEach((q, i) => {
+    const it = el("div", "resp-item");
+    it.append(el("p", "f-num", `Pergunta ${i + 1}`), el("p", "f-enunciado", q.enunciado));
+    const v = resp[q.id];
+    if (q.tipo === "multipla") {
+      const certa = gabarito.has(q.id) ? gabarito.get(q.id) : null;
+      if (typeof v !== "number") it.append(el("p", "valor resp-vazia", "Em branco"));
+      else {
+        const ok = certa == null ? null : v === certa;
+        const p = el("p", "valor" + (ok === true ? " ok" : ok === false ? " nao" : ""));
+        p.append(el("span", null, ok === true ? "✓" : ok === false ? "✗" : "•"), el("span", null, q.opcoes[v] ?? `Opção ${v + 1}`));
+        it.append(p);
+      }
+      if (certa != null && v !== certa) it.append(el("p", "gab", "Certa: " + q.opcoes[certa]));
+    } else {
+      it.append(v ? el("p", "valor", v) : el("p", "valor resp-vazia", "Em branco"));
+    }
+    corpo.append(it);
+  });
+
+  const av = el("div", "avaliar");
+  const nota = el("textarea");
+  nota.maxLength = 500;
+  nota.rows = 2;
+  nota.placeholder = "Recado do professor (opcional: aparece pra pessoa e no aviso do Discord)";
+  nota.dataset.foco = "nota-" + t.user_id;
+  nota.value = notas.has(t.user_id) ? notas.get(t.user_id) : t.comentario || "";
+  nota.oninput = () => notas.set(t.user_id, nota.value);
+  const acoes = el("div", "acoes");
+  const ap = botao("✅ Aprovar", "aprovar", () => avaliar(t, "aprovado"));
+  const rp = botao("❌ Reprovar", "reprovar", () => avaliar(t, "reprovado"));
+  ap.disabled = t.status === "aprovado" && !notas.has(t.user_id);
+  rp.disabled = t.status === "reprovado" && !notas.has(t.user_id);
+  acoes.append(ap, rp);
+  if (t.status !== "pendente") acoes.append(botao("Voltar para pendente", "ghost", () => avaliar(t, "pendente")));
+  av.append(nota, acoes);
+  if (t.status === "aprovado") {
+    const ch = el("label", "chave");
+    const ci = el("input");
+    ci.type = "checkbox";
+    ci.checked = t.cargo_dado;
+    ci.onchange = () => marcarCargo(t, ci.checked);
+    ch.append(ci, el("span", null, `Já coloquei o cargo "${config.cargo}" no Discord`));
+    av.append(ch);
+  }
+  const rodape = el("div", "acoes");
+  rodape.append(
+    botao("Copiar nick", "ghost", async () => {
+      try {
+        await navigator.clipboard.writeText(perfil(t.user_id).nick);
+        toast("Nick copiado. Agora é achar no Discord.");
+      } catch {
+        toast("Não deu para copiar.", true);
+      }
+    }),
+    botao("Liberar para refazer", "ghost perigo", () => liberar(t)),
+  );
+  av.append(rodape);
+  corpo.append(av);
+  if (t.avaliado_em) corpo.append(el("p", "hint", "Corrigida em " + dataHora(t.avaliado_em)));
+  d.append(corpo);
+  return d;
+}
+
+function adminAjustes() {
+  const c = el("section", "f-cartao form-ajustes");
+  const form = el("form");
+  form.noValidate = true;
+  const campo = (rotulo, input, dica) => {
+    const l = el("label", "campo");
+    l.append(el("span", null, rotulo), input);
+    if (dica) l.append(el("small", null, dica));
+    return l;
+  };
+  const tit = el("input");
+  tit.maxLength = 120;
+  tit.value = config.titulo;
+  const desc = el("textarea");
+  desc.maxLength = 1500;
+  desc.value = config.descricao;
+  const cargo = el("input");
+  cargo.maxLength = 60;
+  cargo.value = config.cargo;
+  const ch = el("label", "chave");
+  const ab = el("input");
+  ab.type = "checkbox";
+  ab.checked = config.aberto;
+  ch.append(ab, el("span", null, "Prova aberta (a galera consegue responder)"));
+  form.append(
+    campo("Título", tit),
+    campo("Descrição", desc, "Aparece no topo, embaixo do título. Pode quebrar linha."),
+    campo("Nome do cargo", cargo, "Só o nome que aparece no site e no aviso. O cargo em si você coloca no Discord."),
+    ch,
+  );
+  const acoes = el("div", "acoes");
+  acoes.style.marginTop = "16px";
+  const salvar = botao("Salvar ajustes", "primario", async () => {
+    if (!tit.value.trim()) return toast("O título não pode ficar vazio.", true);
+    if (!cargo.value.trim()) return toast("Diga o nome do cargo.", true);
+    if (ab.checked && !config.aberto && !perguntas.length) return toast("Crie pelo menos uma pergunta antes de abrir.", true);
+    await salvarConfig({ titulo: tit.value, descricao: desc.value, cargo: cargo.value, aberto: ab.checked }, "Ajustes salvos.");
+  });
+  acoes.append(salvar);
+  form.append(acoes);
+  form.onsubmit = (e) => e.preventDefault();
+  c.append(form);
+
+  const w = el("section", "f-cartao");
+  w.append(el("h2", "f-enunciado", "Aviso no Discord"));
+  const p = el("p", "webhook-dica");
+  p.append(
+    "Quando você aprova ou reprova, o webhook marca a pessoa no canal. Também avisa quando alguém entrega. O link fica guardado no banco (",
+    el("code", null, "qz_discord_webhook"),
+    "), nunca no site.",
+  );
+  w.append(p);
+  const a = el("div", "acoes");
+  a.style.marginTop = "12px";
+  a.append(botao("🧪 Testar webhook", "", testarWebhook));
+  w.append(a);
+  const wrap = el("div");
+  wrap.append(c, w);
+  return wrap;
+}
+
+// ---------------------------------------------------------------------
+//  Desenhar a página
+// ---------------------------------------------------------------------
+// Só redesenha quando algo mudou de verdade (para não atrapalhar quem está digitando)
+function render(forcar = false) {
+  renderConta();
+  const app = $("#app");
+  if (!sb || !config) return;
+  const rota = rotaAtual();
+  const nova = JSON.stringify([
+    rota,
+    meuId(),
+    souAdmin,
+    config,
+    perguntas,
+    minha,
+    correcao && [...correcao],
+    rota === "admin" ? [[...gabarito], tentativas, abaAdmin, filtro, editando] : 0,
+  ]);
+  if (!forcar && nova === assinatura) return;
+  assinatura = nova;
+
+  // guarda onde estava o cursor para devolver depois de redesenhar
+  const ativo = document.activeElement;
+  const foco = ativo && ativo.dataset ? ativo.dataset.foco : null;
+  const sel = foco && "selectionStart" in ativo ? [ativo.selectionStart, ativo.selectionEnd] : null;
+
+  app.replaceChildren(rota === "admin" ? viewAdmin() : viewProva());
+
+  if (foco) {
+    const f = app.querySelector(`[data-foco="${foco}"]`);
+    if (f) {
+      f.focus({ preventScroll: true });
+      if (sel && f.setSelectionRange) {
+        try {
+          f.setSelectionRange(sel[0], sel[1]);
+        } catch {}
+      }
+    }
+  }
+}
+
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#/admin" && !souAdmin) location.hash = "#/";
+  render(true);
+  window.scrollTo(0, 0);
+});
+
+// ---------------------------------------------------------------------
+//  Versão nova do site: avisa e atualiza
+// ---------------------------------------------------------------------
+async function conferirAtualizacao() {
+  try {
+    const r = await fetch("versao.json?t=" + Date.now(), { cache: "no-store" });
+    const v = (await r.json()).versao;
+    if (!v || v === VERSAO || document.querySelector(".aviso-versao")) return;
+    if (document.hidden) return location.reload();
+    const a = el("div", "aviso-versao");
+    a.append(el("span", null, "Saiu uma versão nova do site."), botao("Atualizar", "primario", () => location.reload()));
+    document.body.append(a);
+  } catch {}
+}
+
+// ---------------------------------------------------------------------
+//  Começo
+// ---------------------------------------------------------------------
+(async function iniciar() {
+  // som ao passar o mouse (só com mouse de verdade)
+  if (matchMedia("(hover: hover) and (pointer: fine)").matches) {
+    let ultimo = null,
+      quando = 0;
+    document.addEventListener("mouseover", (e) => {
+      const alvo = e.target.closest && e.target.closest("button, a[href], .opcao");
+      if (!alvo || alvo === ultimo || alvo.disabled) return;
+      ultimo = alvo;
+      const agora = Date.now();
+      if (agora - quando < 70) return;
+      quando = agora;
+      som("hover");
+    });
+    document.addEventListener("mouseout", (e) => {
+      if (ultimo && !ultimo.contains(e.relatedTarget)) ultimo = null;
+    });
+  }
+
+  // saiu da aba no meio da prova? o professor percebe 👀
+  let saiuEm = 0,
+    flagrou = false;
+  document.addEventListener("visibilitychange", () => {
+    const fazendo = session && config && config.aberto && !minha && rotaAtual() === "" && Object.keys(lerRascunho()).length;
+    if (document.hidden) saiuEm = fazendo ? Date.now() : 0;
+    else if (saiuEm && !flagrou && Date.now() - saiuEm > 8000) {
+      flagrou = true;
+      toast("👀 Voltou do Google? Tá anotado.");
+    }
+  });
+
+  $("#copiar-discord").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($("#nome-discord").textContent.trim());
+      toast("Nick copiado! Agora é só procurar no Discord.");
+    } catch {
+      toast("Não deu para copiar. O nick é ArthasEx.", true);
+    }
+  };
+
+  renderConta();
+  if (!window.supabase) {
+    terminouCarga();
+    return aviso("Não deu para carregar a biblioteca do Supabase. Verifique sua conexão.", true);
+  }
+  if (!CFG || !CFG.supabaseUrl || !CFG.supabaseAnonKey) {
+    terminouCarga();
+    return aviso("Preencha supabaseUrl e supabaseAnonKey no arquivo js/config.js.", true);
+  }
+
+  sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
+  const { data } = await sb.auth.getSession();
+  session = data.session;
+  await Promise.all([session ? salvarPerfil() : null, verificarAdmin()]);
+  if (location.hash === "#/admin" && !souAdmin) location.hash = "#/";
+  await carregar();
+
+  sb.auth.onAuthStateChange(async (_evento, s) => {
+    const mudou = (s && s.user.id) !== meuId();
+    session = s;
+    if (!mudou) return;
+    editando = null;
+    rascEd = null;
+    edSujo = false;
+    await Promise.all([s ? salvarPerfil() : null, verificarAdmin()]);
+    if (location.hash === "#/admin" && !souAdmin) location.hash = "#/";
+    await carregar();
+    render(true);
+  });
+
+  // tempo real: mudou a configuração, uma pergunta ou alguma prova
+  sb.channel("prova-diex")
+    .on("postgres_changes", { event: "*", schema: "public", table: "qz_config" }, agendarRecarga)
+    .on("postgres_changes", { event: "*", schema: "public", table: "qz_perguntas" }, agendarRecarga)
+    .on("postgres_changes", { event: "*", schema: "public", table: "qz_tentativas" }, agendarRecarga)
+    .subscribe();
+  // ao voltar para a aba, confere de novo (caso o tempo real tenha caído)
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      agendarRecarga();
+      conferirAtualizacao();
+    }
+  });
+  setInterval(conferirAtualizacao, 5 * 60_000);
+})();
+
+// Avisa se alguém tentar sair com o editor aberto e sem salvar
+window.addEventListener("beforeunload", (e) => {
+  if (edSujo) e.preventDefault();
+});
