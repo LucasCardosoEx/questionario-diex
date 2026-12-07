@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261206c";
+const VERSAO = "20261206d";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -343,7 +343,10 @@ async function enviarImagem(arquivo, tamanho) {
   const ext = blob.type === "image/webp" ? "webp" : "jpg";
   const id = crypto.randomUUID ? crypto.randomUUID() : ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
   const caminho = `perguntas/${id}.${ext}`;
-  const { error } = await sb.storage.from(PASTA).upload(caminho, blob, { contentType: blob.type, cacheControl: "31536000", upsert: false });
+  // manda os bytes puros com o tipo no cabeçalho (sem formulário multipart):
+  // o Firefox montava o envio de um jeito que o Supabase recusava
+  const bytes = await blob.arrayBuffer();
+  const { error } = await sb.storage.from(PASTA).upload(caminho, bytes, { contentType: blob.type, cacheControl: "31536000", upsert: false });
   if (error) {
     console.error("upload", caminho, blob.type, blob.size, error);
     if (/row-level|policy|Unauthorized/i.test(error.message)) throw new Error("Só o admin pode enviar imagens.");
