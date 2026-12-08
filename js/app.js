@@ -1,5 +1,5 @@
 // =====================================================================
-//  Prova do DiEx — lógica do site
+//  ProvEx — lógica do site
 //  Todas as regras de verdade ficam no banco (setup.sql). Aqui é só a tela:
 //  mesmo que alguém mexa neste arquivo pelo navegador, o banco recusa.
 // =====================================================================
@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261208b";
+const VERSAO = "20261208c";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -1514,10 +1514,10 @@ async function desenharCertificado(t) {
   x.fillStyle = TINTA;
   x.font = '800 56px "Bodoni Moda", Georgia, serif';
   x.textBaseline = "alphabetic";
-  x.fillText("Prova", L + 120, 205);
-  const wProva = x.measureText("Prova ").width;
+  x.fillText("Prov", L + 120, 205);
+  const wProva = x.measureText("Prov").width;
   x.fillStyle = FITA;
-  x.fillText("DiEx", L + 120 + wProva, 205);
+  x.fillText("Ex", L + 120 + wProva, 205);
 
   // título
   x.fillStyle = OURO;
@@ -1688,14 +1688,14 @@ async function baixarCertificado(t) {
     }
     if (!blob) throw new Error("Não deu para gerar o certificado.");
     const nome =
-      "Certificado Prova DiEx " +
+      "Certificado ProvEx " +
       (perfil(t.user_id).nick || "aprovado").replace(/[^0-9A-Za-zÀ-ÿ _-]/g, "").trim().slice(0, 40) +
       ".png";
     const arquivo = new File([blob], nome, { type: "image/png" });
     // celular: abre o menu de compartilhar (salvar na galeria, mandar no Discord…)
     if (navigator.canShare && matchMedia("(pointer: coarse)").matches && navigator.canShare({ files: [arquivo] })) {
       try {
-        await navigator.share({ files: [arquivo], title: "Certificado da Prova do DiEx" });
+        await navigator.share({ files: [arquivo], title: "Certificado da ProvEx" });
         toast("Certificado pronto! 🎓");
         return;
       } catch (e) {
@@ -1772,7 +1772,7 @@ function viewAdmin() {
   const box = el("div", "adm");
   const topo = el("div", "adm-topo");
   const tit = el("div");
-  tit.append(el("p", "eyebrow", "Painel do professor"), el("h1", null, "Prova do DiEx"));
+  tit.append(el("p", "eyebrow", "Painel do professor"), el("h1", null, "ProvEx"));
   const seg = el("div", "segmentado");
   const pend = tentativas.filter((t) => t.status === "pendente").length;
   [

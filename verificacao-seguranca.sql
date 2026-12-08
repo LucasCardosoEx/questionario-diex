@@ -1,5 +1,5 @@
 -- =====================================================================
---  VERIFICAÇÃO DE SEGURANÇA — Prova do DiEx (SÓ LEITURA: não altera nada)
+--  VERIFICAÇÃO DE SEGURANÇA — ProvEx (SÓ LEITURA: não altera nada)
 --  Mesmo esquema do DiEx Awards. Roda no Supabase do Amigo Oculto.
 --  Supabase → SQL Editor → New query → cole tudo.
 --  O editor só mostra o resultado da ÚLTIMA consulta, então rode um bloco

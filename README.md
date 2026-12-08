@@ -1,4 +1,4 @@
-# Prova do DiEx
+# ProvEx
 
 Questionário casual da comunidade DiEx, com cara de Google Forms. A galera entra com o Discord, responde (múltipla escolha e discursivas), o admin corrige no painel e decide quem passa. Passou: ganha o cargo no servidor (colocado à mão) e o webhook avisa no canal, marcando a pessoa.
 

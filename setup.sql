@@ -1,5 +1,5 @@
 -- =====================================================================
---  SETUP — Prova do DiEx (questionário que dá cargo no servidor)
+--  SETUP — ProvEx (questionário que dá cargo no servidor)
 --  Roda no MESMO projeto do Supabase do Amigo Oculto: aproveita o login,
 --  os perfis e o admin de lá. Tudo da prova tem prefixo qz_ e não mexe
 --  em nenhuma tabela do amigo oculto. Rode este e depois o discord.sql.

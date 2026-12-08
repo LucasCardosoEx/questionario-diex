@@ -1,5 +1,5 @@
 -- =====================================================================
---  Prova do DiEx → avisos no Discord (webhook)
+--  ProvEx → avisos no Discord (webhook)
 --  Mesmo esquema do Awards e do Amigo Oculto. Rode DEPOIS do setup.sql.
 --
 --  O que avisa:
@@ -149,7 +149,7 @@ begin
     url     := url,
     -- o padrão é não marcar ninguém; "marcando" troca isso só pela pessoa certa
     body    := jsonb_build_object(
-                 'username', 'Prova do DiEx',
+                 'username', 'ProvEx',
                  'avatar_url', aj.site || 'img/icone-180.png',
                  'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb)) || corpo,
     headers := '{"Content-Type": "application/json"}'::jsonb
@@ -307,7 +307,7 @@ language plpgsql security definer set search_path = public, qz_bot as $$
 begin
   perform qz_bot.enviar(qz_bot.embed(
     '🧪 Teste do webhook',
-    'Se você está lendo isso, a Prova do DiEx já consegue falar aqui. Ninguém foi reprovado (ainda).',
+    'Se você está lendo isso, a ProvEx já consegue falar aqui. Ninguém foi reprovado (ainda).',
     15250508));
   return 'Mensagem de teste enviada (se o link estiver certo, aparece no canal em alguns segundos).';
 end $$;
