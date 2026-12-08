@@ -1287,3 +1287,4 @@ body {
 /* número da pergunta como selinho */
 .f-num { color: var(--ouro); }
 .f-perg:focus-within { box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35); }
+.f-estado .acoes .primario { margin-top: 6px; }

@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261207l";
+const VERSAO = "20261208a";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -1380,7 +1380,346 @@ function cartaoResultado() {
     b.append(el("b", null, "Recado do professor"), el("span", null, t.comentario));
     c.append(b);
   }
+  if (aprovado) {
+    const a = el("div", "acoes");
+    a.append(botao("🎓 Baixar certificado", "primario", () => baixarCertificado(t)));
+    c.append(a);
+  }
   return c;
+}
+
+// ---------------------------------------------------------------------
+//  Certificado de aprovação: desenhado no navegador (canvas) e baixado em PNG
+// ---------------------------------------------------------------------
+function carregarImg(src, cors) {
+  return new Promise((ok) => {
+    const i = new Image();
+    if (cors) i.crossOrigin = "anonymous"; // foto do Discord: precisa de CORS para o PNG sair
+    i.onload = () => ok(i);
+    i.onerror = () => ok(null);
+    i.src = src;
+  });
+}
+
+// diminui a fonte até o texto caber na largura
+function caberTexto(ctx, texto, fonte, tamanho, max) {
+  let t = tamanho;
+  do {
+    ctx.font = fonte.replace("{t}", t);
+    if (ctx.measureText(texto).width <= max) break;
+    t -= 2;
+  } while (t > 18);
+  return t;
+}
+
+function codigoCertificado(id) {
+  return "DX-" + (Math.abs(hash(id + "|cert")) >>> 0).toString(36).toUpperCase().padStart(6, "0").slice(-6);
+}
+
+async function desenharCertificado(t) {
+  const W = 2000,
+    H = 1414;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const x = c.getContext("2d");
+  await Promise.all([
+    document.fonts.load('800 80px "Bodoni Moda"'),
+    document.fonts.load('400 40px "Bodoni Moda"'),
+    document.fonts.load('400 30px "Inter"'),
+    document.fonts.load('600 30px "Inter"'),
+    document.fonts.load('700 30px "Inter"'),
+  ]).catch(() => {});
+  const eu = perfil(t.user_id);
+  const meta = (session && session.user.user_metadata) || {};
+  const fotoUrl = meta.avatar_url || eu.avatar;
+  const [emb, icone, foto] = await Promise.all([
+    carregarImg("img/embaixadora-cert.webp"),
+    carregarImg("img/icone-180.png?v=2"),
+    fotoUrl ? carregarImg(fotoUrl.replace(/\?.*$/, "") + "?size=256", true) : null,
+  ]);
+
+  const PAPEL = "#fbf5e8",
+    TINTA = "#24182a",
+    SUAVE = "#6e5f68",
+    OURO = "#c9962f",
+    OURO_C = "#e8b44c",
+    FITA = "#ff4f6d";
+
+  // papel
+  x.fillStyle = PAPEL;
+  x.fillRect(0, 0, W, H);
+  x.save();
+  x.strokeStyle = "rgba(201,150,47,0.07)";
+  x.lineWidth = 14;
+  for (let i = -H; i < W; i += 46) {
+    x.beginPath();
+    x.moveTo(i, 0);
+    x.lineTo(i + H, H);
+    x.stroke();
+  }
+  x.restore();
+  // brilho rosa atrás da embaixadora
+  const g = x.createRadialGradient(1640, 760, 40, 1640, 760, 620);
+  g.addColorStop(0, "rgba(255,79,109,0.30)");
+  g.addColorStop(1, "rgba(255,79,109,0)");
+  x.fillStyle = g;
+  x.fillRect(0, 0, W, H);
+
+  // molduras
+  x.strokeStyle = OURO;
+  x.lineWidth = 10;
+  x.strokeRect(40, 40, W - 80, H - 80);
+  x.lineWidth = 3;
+  x.strokeRect(66, 66, W - 132, H - 132);
+  x.strokeStyle = FITA;
+  x.lineWidth = 2;
+  x.strokeRect(80, 80, W - 160, H - 160);
+  // cantinhos
+  x.fillStyle = OURO;
+  for (const [cx, cy] of [[66, 66], [W - 66, 66], [66, H - 66], [W - 66, H - 66]]) {
+    x.save();
+    x.translate(cx, cy);
+    x.rotate(Math.PI / 4);
+    x.fillRect(-14, -14, 28, 28);
+    x.restore();
+  }
+
+  // embaixadora à direita, cortada pela moldura
+  if (emb) {
+    const eh = 1030,
+      ew = (emb.width / emb.height) * eh;
+    x.save();
+    x.beginPath();
+    x.rect(83, 83, W - 166, H - 166);
+    x.clip();
+    x.shadowColor = "rgba(0,0,0,0.25)";
+    x.shadowBlur = 30;
+    x.drawImage(emb, W - 83 - ew + 30, H - 83 - eh, ew, eh);
+    x.restore();
+  }
+
+  const L = 170; // margem esquerda do texto
+  const LARG = 1040; // largura da coluna de texto (não invade a embaixadora)
+
+  // topo: ícone + DiEx
+  if (icone) {
+    x.save();
+    x.beginPath();
+    x.roundRect(L, 140, 96, 96, 22);
+    x.clip();
+    x.drawImage(icone, L, 140, 96, 96);
+    x.restore();
+  }
+  x.fillStyle = TINTA;
+  x.font = '800 56px "Bodoni Moda", Georgia, serif';
+  x.textBaseline = "alphabetic";
+  x.fillText("Prova", L + 120, 205);
+  const wProva = x.measureText("Prova ").width;
+  x.fillStyle = FITA;
+  x.fillText("DiEx", L + 120 + wProva, 205);
+
+  // título
+  x.fillStyle = OURO;
+  x.font = '700 30px "Inter", sans-serif';
+  if ("letterSpacing" in x) x.letterSpacing = "10px";
+  x.fillText("CERTIFICADO", L, 345);
+  if ("letterSpacing" in x) x.letterSpacing = "0px";
+  x.fillStyle = TINTA;
+  x.font = '800 104px "Bodoni Moda", Georgia, serif';
+  x.fillText("de Aprovação", L - 4, 455);
+  // fita sob o título
+  x.fillStyle = FITA;
+  x.fillRect(L, 490, 360, 12);
+  x.fillStyle = OURO_C;
+  x.fillRect(L, 486, 360, 3);
+  x.fillRect(L, 503, 360, 3);
+
+  // "certifica que"
+  x.fillStyle = SUAVE;
+  const tit = config.titulo || "Prova do DiEx";
+  const tt = caberTexto(x, `A ${tit} certifica que`, '400 {t}px "Inter", sans-serif', 38, LARG);
+  x.font = `400 ${tt}px "Inter", sans-serif`;
+  x.fillText(`A ${tit} certifica que`, L, 590);
+
+  // foto + nome
+  const R = 78,
+    fy = 700;
+  x.save();
+  x.beginPath();
+  x.arc(L + R, fy, R, 0, Math.PI * 2);
+  x.closePath();
+  if (foto) {
+    x.clip();
+    x.drawImage(foto, L, fy - R, R * 2, R * 2);
+  } else {
+    x.fillStyle = "#2d2c42";
+    x.fill();
+    x.fillStyle = "#fff";
+    x.font = '700 72px "Inter", sans-serif';
+    x.textAlign = "center";
+    x.fillText((eu.nick || "?")[0].toUpperCase(), L + R, fy + 26);
+    x.textAlign = "left";
+  }
+  x.restore();
+  x.strokeStyle = OURO;
+  x.lineWidth = 6;
+  x.beginPath();
+  x.arc(L + R, fy, R + 3, 0, Math.PI * 2);
+  x.stroke();
+  const nomeX = L + R * 2 + 40;
+  const nt = caberTexto(x, eu.nick, '800 {t}px "Bodoni Moda", Georgia, serif', 112, LARG - (nomeX - L));
+  x.fillStyle = TINTA;
+  x.font = `800 ${nt}px "Bodoni Moda", Georgia, serif`;
+  x.fillText(eu.nick, nomeX, fy + nt * 0.34);
+
+  // cargo
+  x.fillStyle = SUAVE;
+  x.font = '400 38px "Inter", sans-serif';
+  x.fillText("foi aprovado(a) e conquistou o cargo", L, 880);
+  const ct = caberTexto(x, config.cargo, '700 {t}px "Inter", sans-serif', 52, LARG - 80);
+  x.font = `700 ${ct}px "Inter", sans-serif`;
+  const cw = x.measureText(config.cargo).width + 80;
+  x.fillStyle = "#a87a1f";
+  x.beginPath();
+  x.roundRect(L, 922 + 8, cw, 96, 18);
+  x.fill();
+  x.fillStyle = OURO_C;
+  x.beginPath();
+  x.roundRect(L, 922, cw, 96, 18);
+  x.fill();
+  x.fillStyle = "#1a1205";
+  x.fillText(config.cargo, L + 40, 922 + 48 + ct * 0.36);
+
+  // nota
+  if (Number(t.nota_max) > 0) {
+    x.fillStyle = TINTA;
+    x.font = '600 40px "Inter", sans-serif';
+    x.fillText(`com nota ${num(t.nota)} de ${num(t.nota_max)}`, L, 1080);
+  }
+
+  // rodapé: data, assinatura e selo
+  const quando = new Date(t.avaliado_em || t.enviado_em).toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+    timeZone: "America/Sao_Paulo",
+  });
+  const baseY = 1190;
+  x.strokeStyle = TINTA;
+  x.lineWidth = 2;
+  x.beginPath();
+  x.moveTo(L, baseY);
+  x.lineTo(L + 440, baseY);
+  x.stroke();
+  x.beginPath();
+  x.moveTo(L + 560, baseY);
+  x.lineTo(L + 1000, baseY);
+  x.stroke();
+  x.fillStyle = TINTA;
+  x.font = '600 34px "Inter", sans-serif';
+  x.fillText(quando, L, baseY - 22);
+  x.save();
+  x.translate(L + 570, baseY - 22);
+  x.transform(1, 0, -0.25, 1, 0, 0); // "itálico" para parecer assinatura
+  x.font = '800 64px "Bodoni Moda", Georgia, serif';
+  x.fillText("ArthasEx", 0, 0);
+  x.restore();
+  x.fillStyle = SUAVE;
+  x.font = '400 26px "Inter", sans-serif';
+  x.fillText("Data da aprovação", L, baseY + 40);
+  x.fillText("Professor e admin do DiEx", L + 560, baseY + 40);
+
+  // selo dourado
+  const sx = L + 1140,
+    sy = 1170,
+    sr = 104;
+  x.save();
+  x.translate(sx, sy);
+  x.rotate(-0.18);
+  x.fillStyle = OURO_C;
+  x.beginPath();
+  for (let i = 0; i < 48; i++) {
+    const a = (i / 48) * Math.PI * 2,
+      r = i % 2 ? sr : sr + 12;
+    x.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  x.closePath();
+  x.fill();
+  x.strokeStyle = "#a87a1f";
+  x.lineWidth = 4;
+  x.beginPath();
+  x.arc(0, 0, sr - 14, 0, Math.PI * 2);
+  x.stroke();
+  x.fillStyle = "#3a2a08";
+  x.textAlign = "center";
+  x.font = '800 27px "Bodoni Moda", Georgia, serif';
+  x.fillText("APROVADO", 0, 4);
+  x.font = '700 20px "Inter", sans-serif';
+  x.fillText("★ DiEx ★", 0, 36);
+  x.restore();
+  x.textAlign = "left";
+
+  // código
+  x.fillStyle = "rgba(110,95,104,0.8)";
+  x.font = '400 22px "Inter", sans-serif';
+  x.fillText(`Nº ${codigoCertificado(t.user_id)} · lucascardosoex.github.io/questionario-diex`, L, H - 118);
+  // legenda da embaixadora
+  x.textAlign = "right";
+  x.fillStyle = "rgba(36,24,42,0.75)";
+  x.font = '600 24px "Inter", sans-serif';
+  x.fillText("Embaixadora oficial do DiEx", W - 130, H - 118);
+  x.textAlign = "left";
+
+  return c;
+}
+
+async function baixarCertificado(t) {
+  if (ocupado) return;
+  ocupado = true;
+  document.body.classList.add("ocupado");
+  toast("Imprimindo o certificado… 🖨️");
+  try {
+    const canvas = await desenharCertificado(t);
+    let blob = null;
+    try {
+      blob = await new Promise((ok) => canvas.toBlob(ok, "image/png"));
+    } catch {
+      blob = null; // a foto do Discord bloqueou (sem CORS)
+    }
+    if (!blob) throw new Error("Não deu para gerar o certificado.");
+    const nome =
+      "Certificado Prova DiEx " +
+      (perfil(t.user_id).nick || "aprovado").replace(/[^0-9A-Za-zÀ-ÿ _-]/g, "").trim().slice(0, 40) +
+      ".png";
+    const arquivo = new File([blob], nome, { type: "image/png" });
+    // celular: abre o menu de compartilhar (salvar na galeria, mandar no Discord…)
+    if (navigator.canShare && matchMedia("(pointer: coarse)").matches && navigator.canShare({ files: [arquivo] })) {
+      try {
+        await navigator.share({ files: [arquivo], title: "Certificado da Prova do DiEx" });
+        toast("Certificado pronto! 🎓");
+        return;
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = nome;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    som("confirmar");
+    toast("Certificado baixado! 🎓");
+  } catch (e) {
+    console.error(e);
+    toast(e.message || "Não deu para gerar o certificado.", true);
+  } finally {
+    ocupado = false;
+    document.body.classList.remove("ocupado");
+  }
 }
 
 function hash(s) {
