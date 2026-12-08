@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261208a";
+const VERSAO = "20261208b";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -1537,10 +1537,9 @@ async function desenharCertificado(t) {
 
   // "certifica que"
   x.fillStyle = SUAVE;
-  const tit = config.titulo || "Prova do DiEx";
-  const tt = caberTexto(x, `A ${tit} certifica que`, '400 {t}px "Inter", sans-serif', 38, LARG);
-  x.font = `400 ${tt}px "Inter", sans-serif`;
-  x.fillText(`A ${tit} certifica que`, L, 590);
+  // frase fixa (não depende do título da prova)
+  x.font = '400 38px "Inter", sans-serif';
+  x.fillText("A Prova de cargo do DiEx certifica que", L, 590);
 
   // foto + nome
   const R = 78,
