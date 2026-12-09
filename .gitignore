@@ -1,0 +1,7 @@
+# nada de segredo no repositório: webhook e chaves ficam no Supabase
+.env
+.env.*
+*.key
+*.pem
+node_modules/
+.DS_Store

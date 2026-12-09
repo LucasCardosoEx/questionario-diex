@@ -8,7 +8,9 @@
 -- =====================================================================
 
 -- 1) Por onde as contas entraram. O certo é aparecer só "discord".
---    Se aparecer "email", "phone" ou "anonymous", alguém criou conta sem Discord.
+--    Se aparecer "email", "phone" ou "anonymous", alguém criou conta sem Discord:
+--    desligue esses logins em Authentication → Sign In / Providers.
+--    (Na prova essas contas já são barradas pelo banco, mas nos outros sites não.)
 select coalesce(raw_app_meta_data->>'provider', '?') as login_por, count(*) as contas
 from auth.users group by 1 order by 2 desc;
 

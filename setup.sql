@@ -126,6 +126,20 @@ revoke all on public.qz_fazendo from anon, authenticated;
 grant select on public.qz_fazendo to authenticated;
 
 -- ---------------------------------------------------------------------
+--  Só conta login feito pelo Discord. Se alguém criar conta por e-mail
+--  (caso o login por e-mail esteja ligado no Supabase), essa conta não vê
+--  as perguntas nem consegue entregar a prova.
+-- ---------------------------------------------------------------------
+create or replace function public.qz_eh_discord() returns boolean
+language sql stable security definer set search_path = public, auth as $$
+  select exists (
+    select 1 from auth.users
+     where id = auth.uid()
+       and (raw_app_meta_data->>'provider' = 'discord'
+            or coalesce(raw_app_meta_data->'providers', '[]'::jsonb) ? 'discord'));
+$$;
+
+-- ---------------------------------------------------------------------
 --  Quem lê o quê
 -- ---------------------------------------------------------------------
 alter table public.qz_config     enable row level security;
@@ -142,8 +156,9 @@ create policy "config visivel" on public.qz_config for select using (true);
 -- perguntas: com a prova aberta, para quem já entregou (rever a correção) e para o admin
 create policy "perguntas da prova" on public.qz_perguntas for select to authenticated
   using (public.eh_admin()
-      or (select aberto from public.qz_config where id = 1)
-      or exists (select 1 from public.qz_tentativas t where t.user_id = auth.uid()));
+      or (public.qz_eh_discord()
+          and ((select aberto from public.qz_config where id = 1)
+               or exists (select 1 from public.qz_tentativas t where t.user_id = auth.uid()))));
 create policy "gabarito do admin" on public.qz_gabarito for select to authenticated
   using (public.eh_admin());
 create policy "minha prova" on public.qz_tentativas for select to authenticated
@@ -198,7 +213,7 @@ declare
   limpo jsonb := '{}'::jsonb;
   n     int := 0;
 begin
-  if uid is null then raise exception 'Entre com o Discord primeiro.'; end if;
+  if uid is null or not qz_eh_discord() then raise exception 'Entre com o Discord primeiro.'; end if;
   if not (select aberto from qz_config where id = 1) then
     raise exception 'A prova está fechada.';
   end if;
@@ -252,7 +267,7 @@ returns void
 language plpgsql security definer set search_path = public as $$
 declare uid uuid := auth.uid();
 begin
-  if uid is null then return; end if;
+  if uid is null or not qz_eh_discord() then return; end if;
   if eh_admin() then return; end if; -- o admin testando não conta
   if not (select aberto from qz_config where id = 1) then return; end if;
   if exists (select 1 from qz_tentativas where user_id = uid) then return; end if;
@@ -551,6 +566,8 @@ revoke all on function public.qz_dar_nota(uuid, uuid, numeric) from public, anon
 revoke all on function public.qz_estou_fazendo(int, int, int) from public, anon;
 revoke all on function public.qz_imagem_ok(text) from public, anon, authenticated;
 revoke all on function public.qz_video_ok(text) from public, anon, authenticated;
+revoke all on function public.qz_eh_discord() from public, anon;
+grant execute on function public.qz_eh_discord() to authenticated;
 revoke all on function public.qz_enviar(jsonb) from public, anon;
 revoke all on function public.qz_salvar_config(text, text, text, boolean) from public, anon;
 revoke all on function public.qz_salvar_pergunta(uuid, text, text, text, jsonb, int, boolean, text, jsonb, numeric, text) from public, anon;
