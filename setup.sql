@@ -1,21 +1,4 @@
--- =====================================================================
---  SETUP — ProvEx (questionário que dá cargo no servidor)
---  Roda no MESMO projeto do Supabase do Amigo Oculto: aproveita o login,
---  os perfis e o admin de lá. Tudo da prova tem prefixo qz_ e não mexe
---  em nenhuma tabela do amigo oculto. Rode este e depois o discord.sql.
---  Supabase → SQL Editor → New query → cole TUDO → Run.
---
---  Cria:
---   - qz_config:     título, descrição, nome do cargo, prova aberta/fechada
---   - qz_perguntas:  as perguntas (múltipla escolha ou discursiva), com
---                    imagem opcional no enunciado e nas alternativas e peso
---   - qz-imagens:    pasta das imagens (o site já manda reduzidas, em WEBP)
---   - qz_gabarito:   a alternativa certa de cada pergunta (só o admin lê)
---   - qz_tentativas: a prova entregue de cada pessoa (uma por pessoa)
---  Tudo que muda dado passa por funções que conferem as regras aqui no
---  banco: mesmo mexendo no site pelo navegador, ninguém burla.
---  Pode rodar de novo sem perder dados.
--- =====================================================================
+-- ProvEx: tabelas, regras e funções (prefixo qz_). Pode rodar de novo sem perder dados.
 
 -- ---------------------------------------------------------------------
 --  Usa o login, os perfis e o admin que JÁ EXISTEM no projeto do

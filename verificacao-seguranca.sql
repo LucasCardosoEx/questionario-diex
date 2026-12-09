@@ -1,11 +1,4 @@
--- =====================================================================
---  VERIFICAÇÃO DE SEGURANÇA — ProvEx (SÓ LEITURA: não altera nada)
---  Mesmo esquema do DiEx Awards. Roda no Supabase do Amigo Oculto.
---  Supabase → SQL Editor → New query → cole tudo.
---  O editor só mostra o resultado da ÚLTIMA consulta, então rode um bloco
---  por vez: selecione o bloco com o mouse e aperte Run (ou Ctrl+Enter).
---  Me mande um print de cada resultado.
--- =====================================================================
+-- ProvEx: conferência de segurança (só leitura).
 
 -- 1) Por onde as contas entraram. O certo é aparecer só "discord".
 --    Se aparecer "email", "phone" ou "anonymous", alguém criou conta sem Discord:

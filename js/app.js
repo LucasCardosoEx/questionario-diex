@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261208d";
+const VERSAO = "20261209a";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -28,7 +28,6 @@ let filtro = "todas";
 let editando = null; // id da pergunta aberta no editor, "nova" ou null
 let rascEd = null; // o que está sendo editado (não se perde quando a tela redesenha)
 let edSujo = false;
-const abertos = new Set(); // provas expandidas na aba Respostas
 const notas = new Map(); // recado do professor sendo digitado, por pessoa
 let assinatura = "";
 
@@ -944,7 +943,6 @@ async function liberar(t) {
   )
     return;
   if (await chamar("qz_liberar", { p_user: t.user_id }, `${nick} pode refazer a prova.`)) {
-    abertos.delete(t.user_id);
     await carregar();
   }
 }

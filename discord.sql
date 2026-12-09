@@ -1,34 +1,4 @@
--- =====================================================================
---  ProvEx → avisos no Discord (webhook)
---  Mesmo esquema do Awards e do Amigo Oculto. Rode DEPOIS do setup.sql.
---
---  O que avisa:
---   • 📝 Alguém entregou a prova (pra você saber que tem correção)
---   • ✅ Passou  → marca a pessoa e diz qual cargo ela ganhou
---   • ❌ Reprovou → marca a pessoa (com uma zoeira)
---   • 📊 Boletim (botão no painel): a nota de cada um corrigido, sem marcar ninguém
---  Nada das respostas vai pro canal: só o resultado e os acertos.
---
---  O LINK DO WEBHOOK NÃO FICA NESTE ARQUIVO. Depois de rodar este SQL,
---  rode SEPARADO, numa query nova (e não salve essa query):
---
---    select vault.create_secret('COLE_O_LINK_DO_WEBHOOK_AQUI', 'qz_discord_webhook');
---
---  Para trocar o link depois:
---    select vault.update_secret(
---      (select id from vault.secrets where name = 'qz_discord_webhook'),
---      'NOVO_LINK');
---
---  Testar: botão "Testar webhook" na aba Ajustes do painel do admin,
---  ou aqui:  select qz_bot.testar();
---
---  Desligar tudo sem apagar:        update qz_bot.ajustes set ligado = false;
---  Religar:                         update qz_bot.ajustes set ligado = true;
---  Não avisar quando alguém entrega: update qz_bot.ajustes set avisar_entregas = false;
---  Não marcar (pingar) a pessoa:     update qz_bot.ajustes set marcar = false;
---
---  Pode rodar de novo quantas vezes quiser (não apaga nada).
--- =====================================================================
+-- ProvEx: avisos no Discord. O link do webhook fica no Vault (qz_discord_webhook).
 
 create extension if not exists pg_net with schema extensions;
 
