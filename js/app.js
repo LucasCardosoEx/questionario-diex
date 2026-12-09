@@ -7,7 +7,7 @@
 
 const CFG = window.QZ_CONFIG;
 // Versão deste código. Precisa ser igual ao versao.json e aos ?v= do index.html.
-const VERSAO = "20261208c";
+const VERSAO = "20261208d";
 const $ = (s) => document.querySelector(s);
 const MAX_TEXTO = 2000;
 
@@ -610,6 +610,51 @@ function agendarRecarga() {
 // ---------------------------------------------------------------------
 //  Ações da galera
 // ---------------------------------------------------------------------
+// ---------------------------------------------------------------------
+//  Sair: apaga o que era dessa pessoa neste navegador e recarrega a página
+//  do zero, para não sobrar nada na memória (respostas, gabarito do admin,
+//  painel, tempo real) para quem usar o computador depois.
+// ---------------------------------------------------------------------
+let saindo = false;
+
+function recarregarLimpo() {
+  saindo = true;
+  edSujo = false; // não perguntar "sair sem salvar?"
+  location.replace(location.pathname); // sem #/admin, sem ?v=
+}
+
+function limparDadosLocais(uid) {
+  try {
+    for (const k of Object.keys(localStorage)) {
+      if (k === "qz-aba-admin" || (uid && (k === "qz-rascunho-" + uid || k === "qz-perfil-" + uid))) localStorage.removeItem(k);
+    }
+  } catch {}
+}
+
+async function sair() {
+  if (saindo) return;
+  const temRascunho = !minha && Object.keys(lerRascunho()).length > 0;
+  const ok = await pergunta(
+    "Sair da conta?",
+    temRascunho
+      ? "As respostas que você marcou e ainda não entregou serão apagadas deste navegador."
+      : "Pra voltar, é só entrar com o Discord de novo.",
+    { ok: "Sair", icone: "🚪", perigo: temRascunho },
+  );
+  if (!ok) return;
+  saindo = true;
+  limparDadosLocais(meuId());
+  try {
+    // "local": sai só deste navegador (não derruba o login do celular, por exemplo)
+    await sb.auth.signOut({ scope: "local" });
+  } catch {}
+  // garante que o login sumiu mesmo se a rede falhou no meio
+  try {
+    for (const k of Object.keys(localStorage)) if (/^sb-.+-auth-token/.test(k)) localStorage.removeItem(k);
+  } catch {}
+  recarregarLimpo();
+}
+
 async function entrar() {
   const { error } = await sb.auth.signInWithOAuth({
     provider: "discord",
@@ -979,7 +1024,7 @@ function renderConta() {
     box.append(
       minhaFoto,
       el("span", "conta-nick", perfil(meuId()).nick),
-      botao("Sair", "ghost", () => sb.auth.signOut()),
+      botao("Sair", "ghost", sair),
     );
   } else {
     box.append(botao("Entrar com Discord", "discord", entrar));
@@ -2803,18 +2848,16 @@ function atualizarAgora() {
   if (location.hash.startsWith("#/admin") && !souAdmin) location.hash = "#/";
   await carregar();
 
-  sb.auth.onAuthStateChange(async (_evento, s) => {
+  // Mudou quem está logado (saiu em outra aba, o login venceu, entrou outra
+  // conta): recarrega do zero em vez de tentar remendar a tela atual.
+  sb.auth.onAuthStateChange((_evento, s) => {
     const mudou = (s && s.user.id) !== meuId();
-    session = s;
-    if (!mudou) return;
-    editando = null;
-    rascEd = null;
-    edSujo = false;
-    await Promise.all([s ? salvarPerfil() : null, verificarAdmin()]);
-    if (location.hash.startsWith("#/admin") && !souAdmin) location.hash = "#/";
-    ligarTempoReal();
-    await carregar();
-    render(true);
+    if (!mudou) {
+      session = s; // só renovou o token
+      return;
+    }
+    if (saindo) return;
+    recarregarLimpo();
   });
 
   ligarTempoReal();
@@ -2844,5 +2887,5 @@ function atualizarAgora() {
 
 // Avisa se alguém tentar sair com o editor aberto e sem salvar
 window.addEventListener("beforeunload", (e) => {
-  if (edSujo) e.preventDefault();
+  if (edSujo && !saindo) e.preventDefault();
 });
